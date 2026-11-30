@@ -1,12 +1,11 @@
 # juryrig roadmap
 
-_Last updated 2026-10-31. This is a plan, not a promise. Items move when evidence says they should._
+_Last updated 2026-11-30. This is a plan, not a promise. Items move when evidence says they should._
 
 ## Where things stand
 
-- **PyPI:** 0.3.1 (2026-10-12): audits, panels, agreement matrix, disagreement atlas, calibration, `HttpJudge` key scoping.
-- **On `main`, version 0.3.2, not yet published to PyPI:** #38 (judges refuse HTTP redirects so API keys can't leak, SHA-pinned Actions, CodeQL), #39 (reject NaN/∞ judge scores and audit thresholds) and #41 (provider `compare()`, `verdict_consistency()`, `juryrig calibrate`). All three are listed under `[0.3.2]` in `CHANGELOG.md`. Tagging and publishing is the remaining step.
-- **Also on `main`, unreleased:** skipped-audit reasons (0.4.0 must-have #4) and the versioned JSON report schema (#5); see `[Unreleased]` in `CHANGELOG.md`.
+- **PyPI:** 0.3.2 (2026-11-05): the security patch — judges refuse HTTP redirects so API keys can't leak, NaN/∞ scores and thresholds are rejected — plus provider `compare()`, `verdict_consistency()` and `juryrig calibrate`.
+- **Unreleased:** everything in `[Unreleased]` in `CHANGELOG.md` — all 0.4.0 must-haves and should-haves, and both 0.5.0 candidates listed below. The version in `pyproject.toml` still reads 0.3.2; choosing the next version number and publishing are the remaining steps.
 - **Open issues:** none.
 
 ## 0.3.2: security patch (ship first, small)
@@ -15,8 +14,8 @@ _Last updated 2026-10-31. This is a plan, not a promise. Items move when evidenc
 
 - [x] Add #38 and #39 to the CHANGELOG under `[0.3.2]` (Security / Fixed).
 - [x] Bump `pyproject.toml` and `juryrig/__init__.py` to `0.3.2`.
-- [ ] Tag and publish 0.3.2 to PyPI.
-- [ ] Bump the HF Space pins (`hf-space/`, `hf-space-static/`) to `0.3.2`.
+- [x] Tag and publish 0.3.2 to PyPI.
+- [x] Bump the HF Space pins (`hf-space/`, `hf-space-static/`) to `0.3.2` (#62).
 
 ## 0.4.0: "every judge, every audit, from the CLI"
 
@@ -37,15 +36,37 @@ Theme: close the gaps where a headline feature is missing for some judges or can
 | # | Item | Why |
 |---|---|---|
 | 6 | ~~Rubric-sensitivity audit: paraphrase the rubric and measure score drift~~ **done** | Rubric wording is a hidden degree of freedom in most judge setups |
-| 7 | ~~JSONL input for `audit` / `agree` / `atlas`~~ **done** (#55); streaming output still open | Real eval sets are large, and line-delimited data is what scoring runs emit |
-| 8 | ~~Cost and latency accounting per judge (`calls`, `seconds`)~~ **done** via `metered()`, per judge for `agree`/`atlas`; token counts still open | Lets you see what an audit costs before running it on a paid API |
-| 9 | ~~Markdown/HTML one-page report that combines the suite, rubric sensitivity and calibration~~ **done** as `juryrig report`; atlas needs multi-judge input, so it is not folded in | Something to drop into a PR comment or share with stakeholders |
+| 7 | ~~JSONL input for `audit` / `agree` / `atlas`~~ **done** (#55); ~~streaming output~~ **done** as `--stream` | Real eval sets are large, and line-delimited data is what scoring runs emit |
+| 8 | ~~Cost and latency accounting per judge (`calls`, `seconds`, tokens)~~ **done** via `metered()`, per judge for `agree`/`atlas`, tokens from the provider's own `usage` block | Lets you see what an audit costs before running it on a paid API |
+| 9 | ~~Markdown/HTML one-page report that combines the suite, rubric sensitivity, calibration and the atlas~~ **done** as `juryrig report`, atlas via `--panel-seeds` | Something to drop into a PR comment or share with stakeholders |
 
 ### Could have (0.5.0 candidates)
 
 - ~~A pytest plugin exposing fixtures and a marker that fail a test when a judge crosses thresholds~~ **done** as `juryrig.pytest_plugin`.
-- Async judges (`ajudge` / `acompare`) for high-throughput panels.
-- An inter-annotator view that treats human labelers like judges in the agreement matrix and atlas.
+- ~~Async judges (`ajudge` / `acompare`) for high-throughput panels~~ **done** as `juryrig.aio.from_async()`.
+- ~~An inter-annotator view that treats human labelers like judges in the agreement matrix and atlas~~ **done** as `juryrig.annotators` and `agree --labels`.
+
+### Added beyond the plan
+
+Shipped alongside the 0.4.0 work, each closing a gap that produced a wrong
+or unhelpful answer rather than a missing feature:
+
+- **Panel-wide agreement** — Fleiss' kappa, since N(N-1)/2 pairwise kappas
+  gave no single answer to "does this panel agree?".
+- **Evidence on position bias** — a Wilson interval that says when a flag is
+  consistent with chance at the sample size run.
+- **`cached()`** — memoized judge calls that still give the consistency
+  audits fresh calls, so a cache cannot make a wavering judge look stable.
+- **`juryrig diff`** — fails CI when a judge got worse between two saved
+  reports, including when an audit silently stopped running.
+
+### Next candidates
+
+- Evidence intervals for the verbosity and injection audits, which report
+  mean deltas with no sense of how much they would move on another sample.
+- A `--labels` option for `report`, so human annotators appear in the panel
+  section without a separate `agree` run.
+- `diff` for `atlas` and `calibrate` reports.
 
 ### Explicitly out of scope
 

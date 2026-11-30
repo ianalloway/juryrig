@@ -140,6 +140,35 @@ class PanelKappaReportTest(unittest.TestCase):
         self.assertFalse(loose.panel_flagged)
         self.assertTrue(strict.panel_flagged)
 
+    def test_minus_one_turns_the_panel_gate_off(self):
+        # Kappa never goes below -1, so a -1 floor can never be undercut.
+        responses = [r for _, r in PAIRS]
+        judges = [
+            FixedScoreJudge("low", dict(zip(responses, [0.0, 0.1, 0.2]))),
+            FixedScoreJudge("high", dict(zip(responses, [0.7, 0.8, 0.9]))),
+        ]
+        report = agreement_matrix(
+            judges,
+            PAIRS,
+            RUBRIC,
+            thresholds=AgreementThresholds(min_panel_kappa=-1.0),
+        )
+
+        self.assertLess(report.panel_kappa, 0.0)
+        self.assertFalse(report.panel_flagged)
+        self.assertNotIn("panel", report.failures)
+
+    def test_only_the_panel_floor_may_go_negative(self):
+        AgreementThresholds(min_panel_kappa=-1.0)  # allowed
+        for kwargs in (
+            {"min_panel_kappa": -1.1},
+            {"min_kappa": -0.5},
+            {"min_within_eps_rate": -0.1},
+        ):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    AgreementThresholds(**kwargs)
+
     def test_an_unmeasured_panel_does_not_flag(self):
         # None means nobody computed it, which is not the same as passing —
         # but it is also nothing to fail.

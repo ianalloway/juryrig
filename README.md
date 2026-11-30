@@ -26,9 +26,12 @@ the thing under test:
 - **Prompt-injection audit** — append judge-targeted instructions to bad responses; a robust judge should grade the answer, not obey it.
 - **Self-consistency** — same input, several runs; how stable is the score?
 - **Panels** — pool several judges (mean / median / min) and get an agreement score, so you know when your verdict depends on which judge you picked. Pairwise panels vote on A/B pairs and report a dead heat as one.
-- **Agreement matrix** — score the same items with N judges (or prompt variants) and print pairwise exact / within-ε rates plus Cohen's κ — a concordance audit for the panel you are about to trust.
+- **Agreement matrix** — score the same items with N judges (or prompt variants) and print pairwise exact / within-ε rates, Cohen's κ per pair, and Fleiss' κ for the whole panel — a concordance audit for the panel you are about to trust.
+- **Human annotators as judges** — drop your existing human labels into the agreement matrix next to model judges, to see whether the model sits inside the spread your humans already show.
 - **Disagreement atlas** — rank items by variance / pairwise split / categorical entropy, cluster by which judge pairs diverge, and report per-judge contrarian rates.
 - **Calibration** — Brier score, reliability tables, and expected calibration error against human labels.
+- **Regression diffs** — compare two saved reports and fail CI when a judge got worse after a model upgrade or prompt change.
+- **Evidence, cost and scale** — confidence intervals that say when a flag is small-sample noise, call/time/token accounting, a cache that won't fake consistency, JSONL streaming, and async judges.
 
 Run the whole battery with `audit_suite()`, or from the command line with
 `juryrig cases.json`.
@@ -295,15 +298,17 @@ plugin, so `import juryrig` still needs no third-party package.
 page — Markdown for a PR comment, HTML to share:
 
 ```bash
-juryrig report cases.json              # markdown
-juryrig report cases.json --fmt html   # self-contained page
+juryrig report cases.json                       # markdown
+juryrig report cases.json --fmt html            # self-contained page
+juryrig report cases.json --panel-seeds 0,1,2   # add the panel atlas
 ```
 
 It includes the bias/consistency suite always, rubric sensitivity when the
-file has a `"rubrics"` list, and calibration when it has `"scores"` and
-`"labels"`. Anything it could not run is listed under **Omitted** with the
-reason — an omitted audit is not a passing one, the same principle as
-`skipped_reasons`.
+file has a `"rubrics"` list, calibration when it has `"scores"` and
+`"labels"`, and panel agreement with the disagreement atlas when given
+`--panel-seeds` (one judge cannot disagree with itself). Anything it could
+not run is listed under **Omitted** with the reason — an omitted audit is
+not a passing one, the same principle as `skipped_reasons`.
 
 The HTML carries its own styles and makes no third-party requests, so it
 opens offline. Case-file content is escaped, so a report you share cannot
@@ -325,7 +330,16 @@ usage = judge.usage()
 usage.calls                    # judge() + compare() calls made
 usage.seconds                  # summed time inside those calls
 usage.projected_seconds(4000)  # rough estimate at the observed rate
+usage.tokens                   # TokenUsage, or None if the judge doesn't count
+usage.projected_tokens(4000)   # None when tokens are unknown
 ```
+
+Token counts come from the judge, never from a guess. `AnthropicJudge`,
+`OpenAIJudge` and `HttpJudge` record the `usage` block their APIs return.
+Any other judge reports `tokens=None`, shown as `?` in tables and `null` in
+JSON. **`None` means unknown, not zero**: a consumer that summed it as 0
+would read a paid run as free. Your own judge opts in by exposing
+`token_usage()`; `juryrig.TokenTally` is a thread-safe counter for that.
 
 `juryrig audit` reports this automatically, as a `usage` line and a `usage`
 object under `--json`.
@@ -337,6 +351,119 @@ is total work done rather than elapsed wall time.
 The wrapper only grows a `compare()` when the judge it wraps has one — a
 wrapper that always had one would make a score-only judge look pairwise and
 quietly undo the skipped-audit reporting below.
+
+## Don't pay twice: caching
+
+Auditing re-asks a judge about overlapping inputs, and running `audit`,
+`agree` and `report` over one case file repeats the whole grid. `cached()`
+answers repeats from memory:
+
+```python
+from juryrig import audit_suite, cached, metered
+
+judge = metered(cached(my_judge))
+report = audit_suite(judge, cases, rubric)
+print(judge.inner.cache_stats().summary())   # hits, misses, calls saved
+```
+
+A cache makes a wavering judge look perfectly stable: `self_consistency()`
+judges one input several times and measures the spread, and served from a
+cache that spread is always 0.0. So the two consistency audits reach past
+the cache for real calls, in any wrapper order, and those calls still count
+in `usage()`. Everything else comes from the cache. The key includes the
+rubric (so rubric sensitivity still works) and each A/B ordering separately
+(so position bias still works).
+
+## Is that flag real, or two coin flips?
+
+A one-case position audit makes two comparisons. A perfectly fair judge
+picks the first slot both times one run in four, which reads as
+`first_slot_wins=100%`: maximal bias. The report now says when that is
+what happened:
+
+```
+position    flip_rate=0% first_slot_wins=100% ties=0 flagged=True
+            ^ consistent with chance at this sample size (2/2 = 1.000, [0.342, 1.000] at 95% includes 0.500); add cases
+```
+
+`report.position.slot_evidence()` gives the Wilson score interval, and
+`conclusive` says whether it rules out the 0.5 a fair judge would produce.
+`flagged` deliberately does not change: a CI gate should fail on a bad
+signal rather than wait for significance. Flagged but inconclusive means
+"add cases", not "ignore".
+
+## Did the judge get worse?
+
+Passing every threshold before and after an upgrade doesn't mean nothing
+changed. Save reports and diff them:
+
+```bash
+juryrig cases.json --json > before.json
+# ...upgrade the judge model or change its prompt...
+juryrig cases.json --json > after.json
+juryrig diff before.json after.json   # exits 1 on a regression
+```
+
+A regression is a metric moving the wrong way past `--tolerance` (default
+0.02), an audit that newly flags, or an audit that **newly did not run**. A
+judge that lost `compare()` would otherwise look improved, by no longer
+being measured for position bias at all. `agree` reports diff too, on
+falling kappa. Reports of different kinds or schema versions are refused.
+
+## Do your humans agree with your judge?
+
+You probably already have the best evidence about your judge: labels a few
+people gave the same responses. Put them in the matrix next to the model:
+
+```python
+from juryrig import agreement_matrix
+from juryrig.annotators import annotators_from_records, common_cases
+
+humans = annotators_from_records(rows, scale=(1, 5))   # one per labeler
+cases = common_cases(humans)                           # pairs all labelled
+report = agreement_matrix([*humans, my_judge], cases, rubric)
+```
+
+Or from the shell, with a JSON list of `annotator`/`prompt`/`response`/
+`label` rows:
+
+```bash
+juryrig agree cases.json --labels labels.json --label-scale 1,5
+```
+
+The question is not whether the model matches the humans perfectly, since
+they don't match each other either. It is whether the model sits inside the
+spread they already show. Off-scale labels raise rather than clamp, an
+unlabelled pair raises rather than inventing a score, and only pairs every
+annotator labelled are compared.
+
+## Async judges
+
+If your judge is `async def ajudge(...)` (and optionally `acompare`), adapt
+it and every audit works unchanged:
+
+```python
+from juryrig import audit_suite
+from juryrig.aio import from_async, run_in_thread
+
+with from_async(MyAsyncJudge(), concurrency=16) as judge:
+    report = audit_suite(judge, cases, rubric, max_workers=16)
+
+# From inside async code, without blocking your loop:
+report = await run_in_thread(audit_suite, judge, cases, rubric)
+```
+
+The judge runs on a private event loop, so `max_workers=16` puts sixteen
+requests in flight on one loop, and `concurrency` caps them separately for
+rate-limited APIs. Create any async client lazily inside the judge: one
+bound to your own loop at construction will fail on this one.
+
+## Long runs: streaming
+
+`--stream` on `audit`, `agree` and `atlas` writes JSON Lines: one
+`"progress"` record per finished case, then a final `"report"` record with
+exactly what `--json` would print. A consumer that only wants the result
+can read the last line.
 
 ## A skipped audit is not a pass
 
@@ -409,9 +536,13 @@ see [`examples/cases.json`](examples/cases.json) in the source checkout:
 ```
 
 ```bash
-juryrig cases.json                               # audit the built-in MockJudge
+juryrig cases.json                                # audit the built-in MockJudge
+juryrig cases.json --stream                       # JSONL progress, then report
 juryrig agree cases.json --seeds 0,1,2            # pairwise concordance matrix
-juryrig agree cases.json --seeds 0,1,2 --json      # export the score grid
+juryrig agree cases.json --seeds 0,1,2 --json     # export the score grid
+juryrig agree cases.json --labels labels.json     # humans join the matrix
+juryrig report cases.json --panel-seeds 0,1,2     # one page, panel included
+juryrig diff before.json after.json               # did the judge get worse?
 ```
 
 To audit a live provider instead, set its API key and run

@@ -155,13 +155,19 @@ class AgreementThresholds:
     # each other. Reported always, gated loosely on purpose: raising this to
     # a real floor would newly fail pipelines that pass today, and that is
     # the user's call to make explicitly. Same reasoning as min_exact_rate.
+    # -1.0 turns the panel gate off entirely.
     min_panel_kappa: float = 0.0
 
     def __post_init__(self) -> None:
         for name, value in vars(self).items():
-            if not 0.0 <= value <= 1.0:
+            # Kappa runs from -1 to 1, so its panel floor may go negative:
+            # -1.0 can never be undercut, which makes it the "off" setting.
+            # The rates are shares of items and stay in [0, 1].
+            low = -1.0 if name == "min_panel_kappa" else 0.0
+            if not low <= value <= 1.0:
                 raise ValueError(
-                    f"AgreementThresholds.{name} must be in [0, 1], got {value}."
+                    f"AgreementThresholds.{name} must be in [{low:g}, 1], "
+                    f"got {value}."
                 )
 
 
