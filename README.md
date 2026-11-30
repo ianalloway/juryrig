@@ -433,12 +433,18 @@ cases = common_cases(humans)                           # pairs all labelled
 report = agreement_matrix([*humans, my_judge], cases, rubric)
 ```
 
-Or from the shell, with a JSON list of `annotator`/`prompt`/`response`/
-`label` rows:
+Or from the shell. `--labels` takes the export as it comes: a CSV with an
+`annotator,prompt,response,label` header (Excel's byte-order mark is
+fine), JSONL with one row per line, or JSON:
 
 ```bash
-juryrig agree cases.json --labels labels.json --label-scale 1,5
+juryrig agree cases.json --labels labels.csv --label-scale 1,5
+juryrig atlas cases.json --labels labels.csv --label-scale 1,5
+juryrig report cases.json --labels labels.csv --label-scale 1,5
 ```
+
+`report --labels` with no `--panel-seeds` puts the humans next to the judge
+under audit, which is the comparison you usually want.
 
 The question is not whether the model matches the humans perfectly, since
 they don't match each other either. It is whether the model sits inside the

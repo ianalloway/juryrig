@@ -9,6 +9,7 @@ Exits non-zero when the judge / matrix is flagged, so a CI step is one line.
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import sys
 from dataclasses import asdict, fields
@@ -197,19 +198,65 @@ def load_agreement_cases(
     return raw["rubric"], pairs, _load_agreement_thresholds(raw, path)
 
 
+def _read_annotation_csv(path: Path) -> list[dict]:
+    """Rows from a CSV export, with `label` parsed as a number.
+
+    CSV has no types, so every label arrives as text. Parsing here — and
+    failing with the line number when a cell isn't a number — keeps the
+    annotator's own strict check (labels must be numbers) meaningful
+    instead of loosening it for one file format.
+    """
+    with path.open(newline="", encoding="utf-8-sig") as handle:
+        reader = csv.DictReader(handle)
+        if reader.fieldnames is None:
+            raise ValueError(f"{path} is empty; expected a header row.")
+        rows = []
+        for row in reader:
+            if "label" in row:
+                raw = (row["label"] or "").strip()
+                try:
+                    row["label"] = float(raw)
+                except ValueError:
+                    raise ValueError(
+                        f"{path} line {reader.line_num}: label {raw!r} is not a "
+                        "number."
+                    ) from None
+            rows.append(row)
+        return rows
+
+
+def _read_annotation_jsonl(path: Path) -> list:
+    rows = []
+    for number, line in enumerate(path.read_text().splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{path} line {number} is not valid JSON: {exc}") from exc
+    return rows
+
+
 def load_annotators(path: Path, scale: tuple[float, float]) -> list:
     """Read human annotations from `path` as one Annotator per labeler.
 
-    Accepts a JSON list of rows, or an object with an "annotations" list —
-    whichever shape the export already has. Each row needs `annotator`,
-    `prompt`, `response` and `label`.
+    Takes whatever shape the export already has: a `.csv` with a header row,
+    a `.jsonl` with one row per line, or JSON — a list of rows or an object
+    with an "annotations" list. Each row needs `annotator`, `prompt`,
+    `response` and `label`.
     """
     from .annotators import annotators_from_records
 
-    try:
-        raw = json.loads(path.read_text())
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"{path} is not valid JSON: {exc}") from exc
+    suffix = path.suffix.lower()
+    if suffix == ".csv":
+        raw: object = _read_annotation_csv(path)
+    elif suffix == ".jsonl":
+        raw = _read_annotation_jsonl(path)
+    else:
+        try:
+            raw = json.loads(path.read_text())
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{path} is not valid JSON: {exc}") from exc
     rows = raw.get("annotations") if isinstance(raw, dict) else raw
     if not isinstance(rows, list) or not rows:
         raise ValueError(
@@ -461,6 +508,47 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _add_label_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--labels",
+        type=Path,
+        default=None,
+        help="Human annotations as CSV, JSONL or JSON, one row per "
+        "annotator/prompt/response/label. Each labeler joins the panel as a "
+        "judge, so you can see whether the model sits inside the spread the "
+        "humans already show.",
+    )
+    parser.add_argument(
+        "--label-scale",
+        default="0,1",
+        help="low,high range the labels use, e.g. 1,5 for a Likert scale "
+        "(default: 0,1).",
+    )
+
+
+def _with_annotators(args, judges: list, cases: list) -> tuple[list, list]:
+    """Add the --labels annotators to a panel, restricted to shared cases.
+
+    Only the pairs every annotator labelled are kept. Comparing raters on
+    different items and calling the difference disagreement is the one
+    mistake this view exists to avoid, so no overlap is an error rather
+    than an empty report. Annotators are metered like any judge: the usage
+    table then shows the humans costing nothing next to the model's calls.
+    """
+    if getattr(args, "labels", None) is None:
+        return judges, cases
+    from .annotators import common_cases
+
+    annotators = load_annotators(args.labels, _parse_scale(args.label_scale))
+    shared = common_cases(annotators, cases)
+    if not shared:
+        raise ValueError(
+            "no case in the case file was labelled by every annotator in "
+            f"{args.labels}; nothing to compare."
+        )
+    return [*(metered(a) for a in annotators), *judges], shared
+
+
 def _build_multi_judge_parser(
     prog: str,
     description: str,
@@ -506,6 +594,7 @@ def _build_multi_judge_parser(
     )
     parser.add_argument("--json", action="store_true", help=json_help)
     parser.add_argument("--stream", action="store_true", help=_STREAM_HELP)
+    _add_label_arguments(parser)
     parser.add_argument(
         "--fmt",
         choices=("ascii", "markdown"),
@@ -522,20 +611,6 @@ def build_agree_parser() -> argparse.ArgumentParser:
         "same items. Exits 1 if any pair is flagged.",
         json_help="Emit the matrix report as JSON.",
         fmt_help="Matrix table format when not using --json (default: ascii).",
-    )
-    parser.add_argument(
-        "--labels",
-        type=Path,
-        default=None,
-        help="JSON file of human annotations (annotator/prompt/response/label). "
-        "Each labeler joins the matrix as a judge, so you can see whether "
-        "the model sits inside the spread the humans already show.",
-    )
-    parser.add_argument(
-        "--label-scale",
-        default="0,1",
-        help="low,high range the labels use, e.g. 1,5 for a Likert scale "
-        "(default: 0,1).",
     )
     return parser
 
@@ -636,23 +711,7 @@ def main_agree(argv: list[str]) -> int:
                 args.provider, seeds, names, args.model
             )
         ]
-        if args.labels is not None:
-            from .annotators import common_cases
-
-            annotators = load_annotators(args.labels, _parse_scale(args.label_scale))
-            # Only the pairs every annotator labelled. Comparing raters on
-            # different items and calling the difference disagreement would
-            # be the one mistake this view exists to avoid.
-            cases = common_cases(annotators, cases)
-            if not cases:
-                raise ValueError(
-                    "no case in the case file was labelled by every annotator "
-                    f"in {args.labels}; nothing to compare."
-                )
-            # Metered like any other judge: the usage table then shows the
-            # humans costing nothing next to the model's calls, which is the
-            # honest accounting — their labels were paid for already.
-            judges = [*(metered(a) for a in annotators), *judges]
+        judges, cases = _with_annotators(args, judges, cases)
         report = agreement_matrix(
             judges,
             cases,
@@ -718,6 +777,7 @@ def main_atlas(argv: list[str]) -> int:
                 args.provider, seeds, names, args.model
             )
         ]
+        judges, cases = _with_annotators(args, judges, cases)
         # Score once via the agreement matrix, then atlas over the same grid.
         report = agreement_matrix(
             judges,
@@ -1133,23 +1193,34 @@ def build_report_parser() -> argparse.ArgumentParser:
         default=5,
         help="How many most-disputed items the atlas section lists (default: 5).",
     )
+    _add_label_arguments(parser)
     return parser
 
 
-def _atlas_section(args, rubric, cases, judges_out: list) -> Section:
+def _atlas_section(args, rubric, cases, audited, judges_out: list) -> Section:
     """The panel agreement + disagreement-atlas section of the report.
 
-    Scored once through `agreement_matrix()` and atlased from that same
+    The panel is the --panel-seeds judges, or, when only --labels is given,
+    the judge under audit — so `report --labels` alone answers "does my
+    judge sit inside the spread my humans show?". Annotators join either
+    way. Scored once through `agreement_matrix()` and atlased from that same
     grid, so the two halves of the section describe identical numbers.
     """
-    seeds = _parse_seeds(args.panel_seeds)
-    names = _parse_names(args.panel_names)
-    judges = [
-        metered(judge)
-        for judge in build_agreement_judges(args.provider, seeds, names, args.model)
-    ]
-    judges_out.extend(judges)
+    if args.panel_seeds is not None:
+        seeds = _parse_seeds(args.panel_seeds)
+        names = _parse_names(args.panel_names)
+        judges = [
+            metered(judge)
+            for judge in build_agreement_judges(
+                args.provider, seeds, names, args.model
+            )
+        ]
+        judges_out.extend(judges)
+    else:
+        # Already metered, so its panel calls land in its own usage line.
+        judges = [audited]
     pairs = [(prompt, good) for prompt, good, _ in cases]
+    judges, pairs = _with_annotators(args, judges, pairs)
     matrix = agreement_matrix(
         judges, pairs, rubric, max_workers=args.workers
     )
@@ -1273,11 +1344,14 @@ def main_report(argv: list[str]) -> int:
             )
 
         panel: list = []
-        if args.panel_seeds is not None:
-            page.sections.append(_atlas_section(args, rubric, cases, panel))
+        if args.panel_seeds is not None or args.labels is not None:
+            page.sections.append(
+                _atlas_section(args, rubric, cases, judge, panel)
+            )
         else:
             page.omitted["Panel agreement and disagreement atlas"] = (
-                "needs two or more judges; pass --panel-seeds"
+                "needs two or more judges; pass --panel-seeds, or --labels "
+                "to compare human annotators with this judge"
             )
 
         usage = judge.usage()
