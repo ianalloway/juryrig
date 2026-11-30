@@ -227,6 +227,28 @@ class MeteredJudge:
     def inner(self) -> Judge:
         return self._judge
 
+    @property
+    def uncached(self) -> "MeteredJudge":
+        """This judge with any cache beneath it removed, still metered.
+
+        The consistency audits look for `uncached` to get fresh calls (see
+        `audits._fresh`). Without this forwarding, `metered(cached(j))` would
+        hand them the metered wrapper, whose calls still go through the
+        cache — and a cached score never varies, so the audit would report a
+        wavering judge as perfectly stable.
+
+        The twin shares this wrapper's counter, so the calls the bypass
+        forces still appear in the usage report. They are real calls against
+        a real API and the cost estimate must include them.
+        """
+        beneath = getattr(self._judge, "uncached", None)
+        if beneath is None or beneath is self._judge:
+            return self
+        twin = metered(beneath, self._clock)
+        twin._counter = self._counter
+        twin.name = self.name
+        return twin
+
     def usage(self) -> UsageReport:
         return self._counter.report()
 

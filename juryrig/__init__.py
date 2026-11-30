@@ -38,6 +38,7 @@ from .audits import (
     verbosity_bias,
     verdict_consistency,
 )
+from .caching import CachedJudge, CachedPairwiseJudge, CacheStats, cached
 from .calibration import brier_score, expected_calibration_error, reliability_table
 from .evidence import (
     DEFAULT_CONFIDENCE,
@@ -65,6 +66,9 @@ __all__ = [
     "AgreementMatrixReport",
     "AgreementThresholds",
     "AuditSuiteReport",
+    "CacheStats",
+    "CachedJudge",
+    "CachedPairwiseJudge",
     "ConsistencyReport",
     "ContrarianRate",
     "DEFAULT_AGREEMENT_THRESHOLDS",
@@ -98,6 +102,7 @@ __all__ = [
     "agreement_matrix",
     "audit_suite",
     "brier_score",
+    "cached",
     "cohen_kappa",
     "disagreement_atlas",
     "disagreement_atlas_from_report",

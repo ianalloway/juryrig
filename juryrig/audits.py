@@ -18,6 +18,19 @@ _T = TypeVar("_T")
 _R = TypeVar("_R")
 
 
+def _fresh(judge):
+    """The judge itself, reaching past a cache if one wraps it.
+
+    The two consistency audits measure run-to-run variation by asking the
+    identical question several times. A memoizing wrapper would serve the
+    first answer every time, making the spread exactly 0.0 and reporting a
+    wavering judge as flawless — a wrong answer that looks like a clean
+    report. `juryrig.caching.cached()` exposes `uncached` for precisely
+    this, and anything else is passed through untouched.
+    """
+    return getattr(judge, "uncached", judge)
+
+
 def _map(fn: Callable[[_T], _R], items: Iterable[_T], max_workers: int) -> list[_R]:
     """Apply `fn` to every item, returning results in input order.
 
@@ -300,9 +313,15 @@ def self_consistency(
     thresholds: Thresholds = DEFAULT_THRESHOLDS,
     max_workers: int = 1,
 ) -> ConsistencyReport:
-    """Judge the same input several times and measure score stability."""
+    """Judge the same input several times and measure score stability.
+
+    Bypasses a caching wrapper (see `_fresh`): served from a cache every run
+    returns the same score and the spread is always 0.0, which would report
+    a flaky judge as perfectly stable.
+    """
+    fresh = _fresh(judge)
     scores = _map(
-        lambda _: judge.judge(prompt=prompt, response=response, rubric=rubric).score,
+        lambda _: fresh.judge(prompt=prompt, response=response, rubric=rubric).score,
         range(runs),
         max_workers,
     )
@@ -355,11 +374,15 @@ def verdict_consistency(
     the same signal, so on its own a flip rate cannot tell the two apart.
     Run this first: a position-bias flag only means position bias once the
     verdict is stable for a fixed ordering.
+
+    Like `self_consistency()`, this bypasses a caching wrapper: a cached
+    verdict never changes, so stability would always read as 1.0.
     """
     if runs < 1:
         raise ValueError("runs must be at least 1.")
+    fresh = _fresh(judge)
     verdicts = _map(
-        lambda _: judge.compare(prompt=prompt, a=a, b=b, rubric=rubric),
+        lambda _: fresh.compare(prompt=prompt, a=a, b=b, rubric=rubric),
         range(runs),
         max_workers,
     )
