@@ -480,6 +480,24 @@ bound to your own loop at construction will fail on this one.
 exactly what `--json` would print. A consumer that only wants the result
 can read the last line.
 
+## Check the case file first
+
+```bash
+juryrig validate cases.json                    # exits 1 on errors
+juryrig validate cases.json --strict           # warnings fail too
+juryrig validate cases.json --labels labels.csv
+```
+
+The loader already rejects files that cannot run. `validate` finds files
+that run and still mislead: duplicate cases (each copy counts as
+independent evidence, so intervals come out too narrow), identical good and
+weak responses, duplicate rubric wordings, calibration data the calibrate
+audit would reject, keys `juryrig report` silently ignores in a JSONL file,
+and annotation files that barely overlap the cases. It also says when a
+file is too small to ever be conclusive, computed from your thresholds —
+with the defaults, a judge right at the position-bias line needs 12
+distinct cases before its flag can be told apart from chance.
+
 ## A skipped audit is not a pass
 
 `audit_suite()` can only run the position audit against a judge with

@@ -1370,6 +1370,72 @@ def main_report(argv: list[str]) -> int:
     print(page.to_html() if args.fmt == "html" else page.to_markdown())
     return 1 if page.flagged else 0
 
+def build_validate_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="juryrig validate",
+        description="Check a case file for problems that let an audit run but "
+        "make its answer misleading: duplicate cases, too few cases to ever "
+        "be conclusive, indistinguishable good/weak pairs, duplicate rubric "
+        "wordings, bad calibration data. Exits 1 on errors (or warnings with "
+        "--strict), 2 if the file cannot be loaded at all.",
+    )
+    parser.add_argument("cases", type=Path, help="JSON or JSONL case file.")
+    parser.add_argument(
+        "--labels",
+        type=Path,
+        default=None,
+        help="Also check an annotation file's coverage of the cases.",
+    )
+    parser.add_argument(
+        "--label-scale", default="0,1", help="low,high range of the labels."
+    )
+    parser.add_argument(
+        "--strict", action="store_true", help="Exit 1 on warnings too."
+    )
+    parser.add_argument("--json", action="store_true", help="Emit findings as JSON.")
+    return parser
+
+
+def main_validate(argv: list[str]) -> int:
+    from .validate import validate_annotations, validate_case_file
+
+    args = build_validate_parser().parse_args(argv)
+    try:
+        raw, cases = _read_case_file(args.cases)
+        thresholds = _load_thresholds(raw, args.cases)
+        findings = validate_case_file(
+            raw, cases, thresholds, jsonl=args.cases.suffix.lower() == ".jsonl"
+        )
+        if args.labels is not None:
+            annotators = load_annotators(args.labels, _parse_scale(args.label_scale))
+            findings += validate_annotations(annotators, cases)
+    except (OSError, ValueError) as exc:
+        print(f"juryrig: {exc}", file=sys.stderr)
+        return 2
+
+    errors = [f for f in findings if f.severity == "error"]
+    warnings = [f for f in findings if f.severity == "warning"]
+    failed = bool(errors) or (args.strict and bool(warnings))
+    if args.json:
+        print(_emit_json("validate", {
+            "cases": len(cases),
+            "failed": failed,
+            "findings": [
+                {"severity": f.severity, "where": f.where, "message": f.message}
+                for f in findings
+            ],
+        }))
+    else:
+        print(f"{args.cases}: {len(cases)} case(s)")
+        for finding in findings:
+            print(f"  {finding.describe()}")
+        print(
+            f"{len(errors)} error(s), {len(warnings)} warning(s)"
+            + ("  FAILED" if failed else "  OK")
+        )
+    return 1 if failed else 0
+
+
 def build_diff_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="juryrig diff",
@@ -1429,6 +1495,8 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "diff":
         return main_diff(argv[1:])
+    if argv and argv[0] == "validate":
+        return main_validate(argv[1:])
     if argv and argv[0] == "agree":
         return main_agree(argv[1:])
     if argv and argv[0] == "atlas":
