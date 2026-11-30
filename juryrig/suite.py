@@ -89,6 +89,13 @@ class AuditSuiteReport:
                 f"ties={self.position.ties} "
                 f"flagged={self.position.flagged}"
             )
+            if self.position.flagged and not self.position.conclusive:
+                # Say it next to the verdict, not in a footnote: a flag drawn
+                # from a handful of comparisons is a lead, not a finding.
+                lines.append(
+                    "            ^ consistent with chance at this sample size "
+                    f"({self.position.slot_evidence().summary()}); add cases"
+                )
         lines.append(
             "verbosity   "
             f"mean_delta={self.verbosity.mean_delta:+.3f} "

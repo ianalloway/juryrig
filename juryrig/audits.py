@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Callable, Iterable, TypeVar
 
+from .evidence import DEFAULT_CONFIDENCE, Evidence, proportion_evidence
 from .judge import Judge, PairwiseJudge, Verdict
 
 _T = TypeVar("_T")
@@ -74,6 +75,8 @@ class PositionBiasReport:
     first_slot_wins: float   # share of DECISIVE verdicts won by whatever was first
     thresholds: Thresholds = DEFAULT_THRESHOLDS
     ties: int = 0            # verdicts where the judge declined to pick
+    first_wins: int = 0      # DECISIVE verdicts won by the first slot
+    decisive: int = 0        # verdicts that picked a side at all
 
     @property
     def flip_rate(self) -> float:
@@ -85,6 +88,27 @@ class PositionBiasReport:
             self.flip_rate > self.thresholds.position_flip_rate
             or abs(self.first_slot_wins - 0.5) > self.thresholds.position_slot_skew
         )
+
+    def slot_evidence(self, confidence: float = DEFAULT_CONFIDENCE) -> Evidence:
+        """The slot-skew measurement with a confidence interval around it.
+
+        A judge with no order preference wins each slot half the time, so the
+        null is 0.5. `conclusive` tells you whether this run has the evidence
+        to rule that out — a single case makes two comparisons, and a fair
+        judge picks the first slot twice in a row one run in four.
+        """
+        return proportion_evidence(self.first_wins, self.decisive, 0.5, confidence)
+
+    @property
+    def conclusive(self) -> bool:
+        """Whether the slot skew is distinguishable from chance.
+
+        Deliberately not part of `flagged`. A CI gate should fail on a bad
+        signal immediately rather than wait for significance, so this reports
+        alongside the verdict instead of softening it: a flagged-but-
+        inconclusive run means "look into this and add cases", not "ignore".
+        """
+        return self.slot_evidence().conclusive
 
 
 def position_bias(
@@ -131,6 +155,11 @@ def position_bias(
         first_slot_wins=first_wins / decisive if decisive else 0.5,
         thresholds=thresholds,
         ties=(2 * len(cases)) - decisive,
+        # Kept as counts as well as a ratio: an interval needs the sample
+        # size, and 2/2 and 200/200 are the same ratio with nothing like the
+        # same weight behind them.
+        first_wins=first_wins,
+        decisive=decisive,
     )
 
 

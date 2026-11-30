@@ -66,7 +66,15 @@ exit code: `1` when `flagged` is true, `0` when false, `2` on bad input.
   would read an unmeasured run as a free one.
 - Each entry under `audits` is `null` when that audit was skipped, otherwise
   the audit's own fields plus a derived `flagged`, and `flip_rate` for
-  `position`. Each carries the `thresholds` it was judged against, so a
+  `position`.
+- `audits.position.evidence` says whether the run was large enough for the
+  slot skew to mean anything: `first_wins` and `decisive` counts, the `null`
+  a fair judge would produce (`0.5`), a Wilson score `interval` at
+  `confidence`, and `conclusive`. **`conclusive: false` does not soften
+  `flagged`** — one case makes two comparisons, and a fair judge wins both
+  slots one run in four, so a flag from a tiny sample is a lead to
+  investigate rather than a finding. `conclusive: false` with
+  `flagged: true` means "add cases", not "ignore". Each carries the `thresholds` it was judged against, so a
   stored report still explains its own verdict.
 
 ## `calibrate`

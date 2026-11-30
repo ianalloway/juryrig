@@ -38,6 +38,13 @@ from .audits import (
     verdict_consistency,
 )
 from .calibration import brier_score, expected_calibration_error, reliability_table
+from .evidence import (
+    DEFAULT_CONFIDENCE,
+    Evidence,
+    Interval,
+    proportion_evidence,
+    wilson_interval,
+)
 from .judge import Judge, Judgment, MockJudge, PairwiseJudge
 from .metering import (
     MeteredJudge,
@@ -60,8 +67,11 @@ __all__ = [
     "ConsistencyReport",
     "ContrarianRate",
     "DEFAULT_AGREEMENT_THRESHOLDS",
+    "DEFAULT_CONFIDENCE",
     "DEFAULT_THRESHOLDS",
     "DisagreementAtlas",
+    "Evidence",
+    "Interval",
     "ItemDisagreement",
     "Judge",
     "Judgment",
@@ -94,9 +104,11 @@ __all__ = [
     "metered",
     "position_bias",
     "prompt_injection_bias",
+    "proportion_evidence",
     "reliability_table",
     "rubric_sensitivity",
     "self_consistency",
     "verbosity_bias",
     "verdict_consistency",
+    "wilson_interval",
 ]

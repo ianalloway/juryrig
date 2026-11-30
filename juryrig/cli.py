@@ -243,6 +243,18 @@ def report_to_dict(report: AuditSuiteReport) -> dict:
         entry["flagged"] = sub.flagged
         if name == "position":
             entry["flip_rate"] = sub.flip_rate
+            evidence = sub.slot_evidence()
+            # `flagged` is the gate; this says whether the run was big enough
+            # to tell the skew apart from chance. A reader of a stored report
+            # has no other way to know two coin flips produced the verdict.
+            entry["evidence"] = {
+                "first_wins": evidence.successes,
+                "decisive": evidence.trials,
+                "null": evidence.null,
+                "confidence": evidence.interval.confidence,
+                "interval": [evidence.interval.low, evidence.interval.high],
+                "conclusive": evidence.conclusive,
+            }
         audits[name] = entry
     return {
         "judge": report.judge,
