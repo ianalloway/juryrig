@@ -1079,12 +1079,86 @@ def build_report_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--workers", type=int, default=1, help="Parallel judge calls."
     )
+    parser.add_argument(
+        "--panel-seeds",
+        default=None,
+        help="Comma-separated seeds for a judge panel (two or more). Adds an "
+        "agreement and disagreement-atlas section: where the panel splits, "
+        "and which judge is the outlier. Without it the section is listed "
+        "under Omitted, since one judge cannot disagree with itself.",
+    )
+    parser.add_argument(
+        "--panel-names",
+        default=None,
+        help="Optional comma-separated names matching --panel-seeds.",
+    )
+    parser.add_argument(
+        "--top",
+        type=int,
+        default=5,
+        help="How many most-disputed items the atlas section lists (default: 5).",
+    )
     return parser
+
+
+def _atlas_section(args, rubric, cases, judges_out: list) -> Section:
+    """The panel agreement + disagreement-atlas section of the report.
+
+    Scored once through `agreement_matrix()` and atlased from that same
+    grid, so the two halves of the section describe identical numbers.
+    """
+    seeds = _parse_seeds(args.panel_seeds)
+    names = _parse_names(args.panel_names)
+    judges = [
+        metered(judge)
+        for judge in build_agreement_judges(args.provider, seeds, names, args.model)
+    ]
+    judges_out.extend(judges)
+    pairs = [(prompt, good) for prompt, good, _ in cases]
+    matrix = agreement_matrix(
+        judges, pairs, rubric, max_workers=args.workers
+    )
+    atlas = disagreement_atlas_from_report(matrix)
+
+    lines = [
+        f"judges     {', '.join(matrix.judges)}",
+        f"panel κ    {matrix.panel_kappa:.3f}  (Fleiss, whole panel)",
+    ]
+    for pair in matrix.pairs:
+        lines.append(
+            f"  {pair.judge_a} vs {pair.judge_b}  κ={pair.kappa:.2f}  "
+            f"within_ε={pair.within_eps_rate:.0%}"
+            + ("  FLAGGED" if pair.flagged else "")
+        )
+    lines.append("")
+    lines.append(f"most disputed items (top {min(args.top, len(atlas.items))}):")
+    for item in atlas.items[: args.top]:
+        prompt = pairs[item.index][0]
+        spread = ", ".join(f"{j}={s:.2f}" for j, s in item.scores.items())
+        lines.append(f"  #{item.index}  {prompt[:50]!s}  [{spread}]")
+    contrarian = max(atlas.contrarian, key=lambda c: c.rate, default=None)
+    if contrarian is not None and contrarian.rate > 0:
+        lines.append("")
+        lines.append(
+            f"most contrarian: {contrarian.judge} "
+            f"({contrarian.count}/{contrarian.cases} items away from the median)"
+        )
+    return Section(
+        title="Panel agreement and disagreement atlas",
+        flagged=matrix.flagged,
+        note="Several judges on the same items. A high panel score built "
+        "from judges that disagree depends on which judge you happened to pick.",
+        lines=lines,
+    )
 
 
 def main_report(argv: list[str]) -> int:
     args = build_report_parser().parse_args(argv)
-    for name, value in (("--runs", args.runs), ("--workers", args.workers)):
+    for name, value in (
+        ("--runs", args.runs),
+        ("--workers", args.workers),
+        ("--top", args.top),
+    ):
         if value < 1:
             print(f"juryrig: {name} must be at least 1", file=sys.stderr)
             return 2
@@ -1163,11 +1237,22 @@ def main_report(argv: list[str]) -> int:
                 'the case file carries no "scores" and "labels" to compare'
             )
 
+        panel: list = []
+        if args.panel_seeds is not None:
+            page.sections.append(_atlas_section(args, rubric, cases, panel))
+        else:
+            page.omitted["Panel agreement and disagreement atlas"] = (
+                "needs two or more judges; pass --panel-seeds"
+            )
+
         usage = judge.usage()
+        cost = [usage.summary()]
+        for member in panel:
+            cost.append(f"{member.name}: {member.usage().summary()}")
         page.sections.append(Section(
             title="Cost",
             flagged=False,
-            lines=[usage.summary()],
+            lines=cost,
         ))
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"juryrig: {exc}", file=sys.stderr)
