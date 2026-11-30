@@ -59,7 +59,7 @@ _FLAT: dict[str, tuple[str, _Metrics, tuple[str, ...], tuple[str, ...]]] = {
         # ECE is a function of the binning: the same scores give a different
         # ECE under different bins, so a delta across bin counts measures the
         # binning change, not the judge.
-        ("bins",),
+        ("bins", "binning"),
         ("pairs",),
     ),
     "rubric": (
@@ -71,6 +71,8 @@ _FLAT: dict[str, tuple[str, _Metrics, tuple[str, ...], tuple[str, ...]]] = {
         ("cases", "variants", "rubrics"),
     ),
 }
+
+_DEFAULTS = {"binning": "width"}
 
 SUPPORTED = ("audit", "agree", *_FLAT)
 
@@ -313,11 +315,15 @@ def _diff_agree(before: dict, after: dict, tolerance: float):
 def _diff_flat(kind: str, before: dict, after: dict, tolerance: float):
     scope, metrics, must_match, should_match = _FLAT[kind]
     for key in must_match:
-        if before.get(key) != after.get(key):
+        # A report from before a field existed used the only behaviour there
+        # was; without the default, every older calibrate report would be
+        # refused for lacking "binning".
+        default = _DEFAULTS.get(key)
+        old, new = before.get(key, default), after.get(key, default)
+        if old != new:
             raise ValueError(
-                f"{kind} reports differ in {key} ({before.get(key)} vs "
-                f"{after.get(key)}); re-run one so they match, since the "
-                "metrics are not comparable across it."
+                f"{kind} reports differ in {key} ({old} vs {new}); re-run one "
+                "so they match, since the metrics are not comparable across it."
             )
     warnings = [
         f"{key} differ ({_short(before.get(key))} before, "

@@ -173,7 +173,9 @@ def validate_case_file(
         bins = raw.get("bins", 10)
         try:
             brier_score(scores, labels)
-            expected_calibration_error(scores, labels, bins)
+            expected_calibration_error(
+                scores, labels, bins, raw.get("binning", "width")
+            )
         except (TypeError, ValueError) as exc:
             findings.append(Finding(
                 "error", "scores/labels", f"calibration would fail: {exc}"

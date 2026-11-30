@@ -733,6 +733,26 @@ per-bucket `gap` column (`mean_score - accuracy`), which is where a
 miscalibrated judge actually shows itself — a single ECE number tells you
 *that* it is off, not *where*.
 
+
+Judges cluster their scores, often everything in 0.8–1.0, and equal-width
+bins then put nearly all the data in one row, averaging away exactly the
+overconfidence the table exists to show. `--binning mass` (or
+`reliability_table(..., binning="mass")`) gives each row the same number of
+scores instead:
+
+```
+$ juryrig calibrate labels.json --bins 5 --binning mass
+   bucket  n  mean score  accuracy     gap
+0.80-0.82  2       0.810     0.000  +0.810
+0.84-0.86  2       0.850     0.000  +0.850
+0.88-0.92  3       0.900     0.667  +0.233
+0.94-0.96  2       0.950     1.000  -0.050
+0.98-0.99  3       0.987     1.000  -0.013
+```
+
+The same twelve scores under the default binning are one row: 0.91 against
+58% accuracy. ECE depends on the binning, so `juryrig diff` refuses to
+compare calibration reports that used different binnings.
 ## Pairwise agreement matrix
 
 Before you pool judges into a panel, check whether they actually agree on the

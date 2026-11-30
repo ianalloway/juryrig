@@ -939,6 +939,12 @@ def build_calibrate_parser() -> argparse.ArgumentParser:
         "--bins", type=int, help="Override the bin count from the file."
     )
     parser.add_argument(
+        "--binning", choices=("width", "mass"), default=None,
+        help="width: equal-width buckets over [0, 1] (default). mass: equal "
+        "numbers of scores per bucket, so a judge whose scores cluster near "
+        "the top still gets a readable table. Overrides the file's \"binning\".",
+    )
+    parser.add_argument(
         "--fmt", default="ascii", choices=("ascii", "markdown"),
         help="Reliability table format (default: ascii).",
     )
@@ -946,6 +952,18 @@ def build_calibrate_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="Emit the report as JSON."
     )
     return parser
+
+
+def _file_binning(path: Path) -> str:
+    """The optional "binning" key of a calibration file; "width" if absent."""
+    try:
+        raw = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return "width"  # the loader reports the real problem
+    binning = raw.get("binning", "width") if isinstance(raw, dict) else "width"
+    if binning not in ("width", "mass"):
+        raise ValueError(f'{path}: "binning" must be "width" or "mass".')
+    return binning
 
 
 def main_calibrate(argv: list[str]) -> int:
@@ -963,9 +981,10 @@ def main_calibrate(argv: list[str]) -> int:
         scores, labels, bins = load_labelled_scores(args.labels)
         if args.bins is not None:
             bins = args.bins
+        binning = args.binning or _file_binning(args.labels)
         brier = brier_score(scores, labels)
-        ece = expected_calibration_error(scores, labels, bins)
-        table = reliability_table(scores, labels, bins)
+        ece = expected_calibration_error(scores, labels, bins, binning)
+        table = reliability_table(scores, labels, bins, binning)
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"juryrig: {exc}", file=sys.stderr)
         return 2
@@ -985,6 +1004,7 @@ def main_calibrate(argv: list[str]) -> int:
         print(_emit_json("calibrate", {
             "pairs": len(scores),
             "bins": bins,
+            "binning": binning,
             "brier_score": brier,
             "expected_calibration_error": ece,
             "max_ece": args.max_ece,
@@ -1001,7 +1021,7 @@ def main_calibrate(argv: list[str]) -> int:
             ],
         }))
     else:
-        print(f"pairs: {len(scores)}  bins: {bins}")
+        print(f"pairs: {len(scores)}  bins: {bins}  binning: {binning}")
         limit = f"  (max {args.max_brier:.4f})" if args.max_brier is not None else ""
         print(f"brier_score                {brier:.4f}{limit}")
         print(f"expected_calibration_error {ece:.4f}  (max {args.max_ece:.4f})")
@@ -1324,7 +1344,8 @@ def main_report(argv: list[str]) -> int:
         scores = raw.get("scores") if isinstance(raw, dict) else None
         if isinstance(scores, list) and isinstance(labels, list) and scores:
             bins = raw.get("bins", 10)
-            ece = expected_calibration_error(scores, labels, bins)
+            binning = raw.get("binning", "width")
+            ece = expected_calibration_error(scores, labels, bins, binning)
             page.sections.append(Section(
                 title="Calibration",
                 flagged=ece > 0.1,
@@ -1334,7 +1355,7 @@ def main_report(argv: list[str]) -> int:
                     f"expected_calibration_error {ece:.4f}",
                     "",
                     *format_reliability(
-                        reliability_table(scores, labels, bins)
+                        reliability_table(scores, labels, bins, binning)
                     ).splitlines(),
                 ],
             ))
