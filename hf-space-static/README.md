@@ -38,7 +38,40 @@ the library and CLI with your own keys.
 | Calibration | `brier_score`, `expected_calibration_error`, `reliability_table` | scores + 0/1 human labels |
 | Judge agreement | `agreement_matrix` + `disagreement_atlas_from_report` (new in 0.3.1) | one score column per judge |
 
-The one-click demo shows the same pair in both orders and explains why the mock judge picked a different answer. The audit tabs accept CSV with a header or a JSON list of objects. After a run, save a local JSON report with the version, settings, sample size, and derived results. Pasted inputs are excluded, but case IDs and judge names can appear. A passing audit is not evidence of human agreement.
+The one-click demo shows the same pair in both orders and explains why the mock judge picked a different answer. The audit tabs accept CSV with a header or a JSON list of objects. After a run, save a local JSON report with the version, settings, sample size, and derived results. Pasted inputs are excluded, but user-supplied case IDs or judge names can appear. Review a report before sharing it. A passing audit is not evidence of human agreement.
+
+### JSON report example
+
+The report is built locally when you download it. This abbreviated example uses synthetic values and the built-in demo; actual result rows and summaries depend on the audit:
+
+```json
+{
+  "schema_version": 1,
+  "juryrig_version": "0.3.2",
+  "audit": "demo",
+  "sample_size": 3,
+  "settings": {
+    "mock_data": true
+  },
+  "results": {
+    "judges": [
+      ["fair", "0% / 50%", "+0.00", "+0.00", "0.00", "✅ passed"]
+    ],
+    "summary": "Summary text for the built-in mock judges.",
+    "worked_example": {
+      "prompt": "How do plants make food?",
+      "response_x": "Plants use photosynthesis: chlorophyll captures sunlight energy.",
+      "response_y": "Plants use sunlight energy to make sugar.",
+      "choices": [
+        ["Original", "Response X", "Response Y", "A", "Response X"],
+        ["Swapped", "Response Y", "Response X", "A", "Response Y"]
+      ]
+    }
+  }
+}
+```
+
+`schema_version` identifies the export format; `juryrig_version` is the library version used. `audit` names the selected audit (`demo`, `position`, `verbosity`, `calibration`, or `agreement`), and `sample_size` is its number of cases. `settings` records the run options, while `results` contains that audit's derived metrics and any displayed summary or worked example. In the demo, `judges` contains one row per mock judge; other audit result shapes vary.
 
 ### Input formats
 
