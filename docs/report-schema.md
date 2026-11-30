@@ -11,7 +11,7 @@ Each object carries two identifying fields:
 | Field | Meaning |
 |---|---|
 | `schema_version` | Integer. The version of this contract. Currently `1`. |
-| `report` | Which subcommand produced it: `audit`, `agree`, `atlas`, `calibrate`, `rubric`, `diff`. |
+| `report` | Which subcommand produced it: `audit`, `agree`, `atlas`, `calibrate`, `rubric`, `diff`, `validate`, `estimate`. |
 
 **`schema_version` is bumped only on a breaking change**: a field removed or
 renamed, or its type or meaning changed.
@@ -95,6 +95,18 @@ is true. A newly **skipped** audit counts as a regression: losing coverage
 must not read as an improvement. Reports of different kinds or schema
 versions are refused with exit 2, as are `calibrate` reports with different
 `bins` — ECE depends on the binning, so the delta would measure that.
+
+## `validate` and `estimate`
+
+`validate --json` carries `cases`, `failed`, and `findings`, each with
+`severity` (`error`, `warning` or `info`), `where` and `message`.
+
+`estimate --json` carries `command`, `cases`, `calls`, `judge_calls`,
+`compare_calls`, and `seconds` and `tokens` — both `null` unless `--from`
+supplied an earlier report to measure rates from — plus `rates_from`.
+
+`calibrate --json` also carries `binning` (`width` or `mass`). Reports
+written before that field existed used `width`.
 
 ## Streaming (`--stream`)
 

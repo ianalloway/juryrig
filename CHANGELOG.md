@@ -11,6 +11,32 @@ Notable changes to juryrig. Format loosely follows
 
 ### Added
 
+- `juryrig validate` finds case files that run but mislead: duplicate
+  cases (which make intervals too narrow), too few cases to ever be
+  conclusive — computed from the file's thresholds, 12 with the defaults —
+  identical good/weak pairs, duplicate rubric wordings, calibration data
+  the calibrate audit would reject, keys `report` ignores in JSONL, and,
+  with `--labels`, poor annotation coverage. Errors exit 1, warnings only
+  with `--strict`.
+- `juryrig estimate` counts the calls `audit`, `agree`, `atlas` or `report`
+  would make, exactly, by running the real audits against an instant stub
+  judge. Time and tokens are projected only from an earlier report's
+  measured `usage` (`--from`), and stay "unknown" otherwise.
+- Verbosity and injection reports keep per-case `deltas` and offer
+  `lift_evidence()`, a Student-t interval around the mean lift; the summary
+  and JSON say when a flag could be noise. Exported: `mean_evidence()`,
+  `MeanEvidence`, `t_critical()` (in `juryrig.evidence`).
+- Equal-mass calibration bins: `binning="mass"` on `reliability_table()`
+  and `expected_calibration_error()`, `juryrig calibrate --binning mass`,
+  or a `"binning"` key. A judge whose scores cluster near the top gets a
+  readable reliability table instead of one row. Default stays "width".
+- `--labels` on `atlas` and `report` as well as `agree`, and annotation
+  files as CSV (Excel's byte-order mark handled; a non-numeric label names
+  its line) or JSONL as well as JSON. `report --labels` without a panel
+  compares the humans with the judge under audit.
+- `juryrig diff` handles `calibrate` reports (ECE, Brier) and `rubric`
+  reports (spread), refusing calibrate reports whose `bins` or `binning`
+  differ, and renders Markdown for PR comments with `--fmt markdown`.
 - `juryrig diff BEFORE AFTER` compares two saved `--json` reports from
   `audit` or `agree` and exits 1 when the judge got worse: a metric moved
   the wrong way past `--tolerance` (default 0.02), an audit newly flagged,
