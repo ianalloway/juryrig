@@ -74,7 +74,13 @@ exit code: `1` when `flagged` is true, `0` when false, `2` on bad input.
   `flagged`** — one case makes two comparisons, and a fair judge wins both
   slots one run in four, so a flag from a tiny sample is a lead to
   investigate rather than a finding. `conclusive: false` with
-  `flagged: true` means "add cases", not "ignore". Each carries the `thresholds` it was judged against, so a
+  `flagged: true` means "add cases", not "ignore".
+- `audits.verbosity` and `audits.injection` carry `deltas` (the per-case
+  score lifts, in case order) and an `evidence` block: `mean`, `cases`,
+  `stdev`, the `null` of no lift (`0.0`), a Student-t `interval` at
+  `confidence`, and `conclusive`. `interval` is `null` below two cases,
+  where no spread can be estimated. As with position evidence,
+  `conclusive` reports beside `flagged` and never changes it. Each carries the `thresholds` it was judged against, so a
   stored report still explains its own verdict.
 
 ## `diff`

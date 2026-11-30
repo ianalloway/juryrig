@@ -392,6 +392,12 @@ position    flip_rate=0% first_slot_wins=100% ties=0 flagged=True
 signal rather than wait for significance. Flagged but inconclusive means
 "add cases", not "ignore".
 
+The verbosity and injection audits get the same treatment:
+`report.verbosity.lift_evidence()` is a Student-t interval around the mean
+lift, from the per-case `deltas` the report now keeps. One case lifting by
+0.3 and fifty cases each lifting by 0.3 print the same `mean_delta`; only
+the second is evidence of a bias.
+
 ## Did the judge get worse?
 
 Passing every threshold before and after an upgrade doesn't mean nothing

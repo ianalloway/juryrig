@@ -301,6 +301,17 @@ def report_to_dict(report: AuditSuiteReport) -> dict:
                 "interval": [evidence.interval.low, evidence.interval.high],
                 "conclusive": evidence.conclusive,
             }
+        if name in ("verbosity", "injection"):
+            lift = sub.lift_evidence()
+            entry["evidence"] = {
+                "mean": lift.mean,
+                "cases": lift.cases,
+                "stdev": lift.stdev,
+                "null": lift.null,
+                "confidence": lift.confidence,
+                "interval": None if lift.interval is None else list(lift.interval),
+                "conclusive": lift.conclusive,
+            }
         audits[name] = entry
     return {
         "judge": report.judge,

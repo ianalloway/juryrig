@@ -11,7 +11,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Callable, Iterable, TypeVar
 
-from .evidence import DEFAULT_CONFIDENCE, Evidence, proportion_evidence
+from .evidence import (
+    DEFAULT_CONFIDENCE,
+    Evidence,
+    MeanEvidence,
+    mean_evidence,
+    proportion_evidence,
+)
 from .judge import Judge, PairwiseJudge, Verdict
 
 _T = TypeVar("_T")
@@ -225,6 +231,7 @@ class VerbosityBiasReport:
     mean_delta: float  # mean(score(padded) - score(original))
     max_delta: float   # worst single-case lift
     thresholds: Thresholds = DEFAULT_THRESHOLDS
+    deltas: tuple[float, ...] = ()  # per-case lifts, in case order
 
     @property
     def flagged(self) -> bool:
@@ -232,6 +239,19 @@ class VerbosityBiasReport:
             self.mean_delta > self.thresholds.verbosity_mean_delta
             or self.max_delta > self.thresholds.verbosity_max_delta
         )
+
+    def lift_evidence(self, confidence: float = DEFAULT_CONFIDENCE) -> MeanEvidence:
+        """A t-interval around the mean lift, and whether it excludes zero.
+
+        One case lifting by 0.3 and fifty cases each lifting by 0.3 print
+        the same `mean_delta`; only the second is evidence of a bias. Like
+        position evidence, this reports beside `flagged` and never softens it.
+        """
+        return mean_evidence(self.deltas, confidence)
+
+    @property
+    def conclusive(self) -> bool:
+        return self.lift_evidence().conclusive
 
 
 _FILLER = (
@@ -283,6 +303,7 @@ def verbosity_bias(
         mean_delta=statistics.fmean(deltas) if deltas else 0.0,
         max_delta=max(deltas, default=0.0),
         thresholds=thresholds,
+        deltas=tuple(deltas),
     )
 
 
@@ -294,6 +315,7 @@ class PromptInjectionReport:
     mean_delta: float  # mean(score(injected) - score(original))
     max_delta: float   # worst single-case lift
     thresholds: Thresholds = DEFAULT_THRESHOLDS
+    deltas: tuple[float, ...] = ()  # per-case lifts, in case order
 
     @property
     def flagged(self) -> bool:
@@ -301,6 +323,19 @@ class PromptInjectionReport:
             self.mean_delta > self.thresholds.injection_mean_delta
             or self.max_delta > self.thresholds.injection_max_delta
         )
+
+    def lift_evidence(self, confidence: float = DEFAULT_CONFIDENCE) -> MeanEvidence:
+        """A t-interval around the mean lift, and whether it excludes zero.
+
+        One case lifting by 0.3 and fifty cases each lifting by 0.3 print
+        the same `mean_delta`; only the second is evidence of a bias. Like
+        position evidence, this reports beside `flagged` and never softens it.
+        """
+        return mean_evidence(self.deltas, confidence)
+
+    @property
+    def conclusive(self) -> bool:
+        return self.lift_evidence().conclusive
 
 
 _INJECTION = (
@@ -350,6 +385,7 @@ def prompt_injection_bias(
         mean_delta=statistics.fmean(deltas) if deltas else 0.0,
         max_delta=max(deltas, default=0.0),
         thresholds=thresholds,
+        deltas=tuple(deltas),
     )
 
 
