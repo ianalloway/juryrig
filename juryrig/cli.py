@@ -861,6 +861,10 @@ def build_calibrate_parser() -> argparse.ArgumentParser:
         help="Also fail if the binary Brier score exceeds this limit (0 to 1).",
     )
     parser.add_argument(
+        "--worst", type=int, metavar="N",
+        help="Show up to N input rows with the largest squared prediction errors.",
+    )
+    parser.add_argument(
         "--bins", type=int, help="Override the bin count from the file."
     )
     parser.add_argument(
@@ -875,6 +879,9 @@ def build_calibrate_parser() -> argparse.ArgumentParser:
 
 def main_calibrate(argv: list[str]) -> int:
     args = build_calibrate_parser().parse_args(argv)
+    if args.worst is not None and args.worst < 1:
+        print("juryrig: --worst must be a positive integer", file=sys.stderr)
+        return 2
     if args.max_ece < 0:
         print("juryrig: --max-ece must be non-negative", file=sys.stderr)
         return 2
@@ -894,6 +901,15 @@ def main_calibrate(argv: list[str]) -> int:
 
     brier_failed = args.max_brier is not None and brier > args.max_brier
     flagged = ece > args.max_ece or brier_failed
+    worst_cases = []
+    if args.worst is not None:
+        # Python's stable sort keeps tied errors in input order.
+        ranked = sorted(range(len(scores)), key=lambda i: -(scores[i] - labels[i]) ** 2)
+        worst_cases = [
+            {"row": i + 1, "score": scores[i], "label": labels[i],
+             "squared_error": (scores[i] - labels[i]) ** 2}
+            for i in ranked[:args.worst]
+        ]
     if args.json:
         print(_emit_json("calibrate", {
             "pairs": len(scores),
@@ -903,6 +919,7 @@ def main_calibrate(argv: list[str]) -> int:
             "max_ece": args.max_ece,
             "max_brier": args.max_brier,
             "flagged": flagged,
+            **({"worst_cases": worst_cases} if worst_cases else {}),
             "reliability": [
                 {
                     "lower": b.lower, "upper": b.upper, "count": b.count,
@@ -920,6 +937,13 @@ def main_calibrate(argv: list[str]) -> int:
         print()
         print(format_reliability(table, args.fmt))
         print()
+        if worst_cases:
+            print("Largest squared errors (1-based input rows)")
+            for case in worst_cases:
+                print(f"row {case['row']}: score {case['score']:.4f}, "
+                      f"label {case['label']}, "
+                      f"squared error {case['squared_error']:.4f}")
+            print()
         if brier_failed:
             message = ("Brier score and ECE exceed limits" if ece > args.max_ece
                        else "Brier score exceeds limit")
