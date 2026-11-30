@@ -2,7 +2,9 @@
 
 Provider-backed judges (AnthropicJudge, OpenAIJudge) and `HttpJudge` are
 not exported here; import them explicitly from `juryrig.providers` /
-`juryrig.http_judge` when you need a live API.
+`juryrig.http_judge` when you need a live API. Async-judge support lives in
+`juryrig.aio` for the same reason: it starts a background thread, which a
+plain `import juryrig` should never do.
 """
 
 from .agreement import (
