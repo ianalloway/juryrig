@@ -413,8 +413,11 @@ juryrig diff before.json after.json   # exits 1 on a regression
 A regression is a metric moving the wrong way past `--tolerance` (default
 0.02), an audit that newly flags, or an audit that **newly did not run**. A
 judge that lost `compare()` would otherwise look improved, by no longer
-being measured for position bias at all. `agree` reports diff too, on
-falling kappa. Reports of different kinds or schema versions are refused.
+being measured for position bias at all. `agree`, `calibrate` and `rubric`
+reports diff too: on falling kappa, rising ECE or Brier, and widening
+rubric spread. Reports of different kinds or schema versions are refused,
+and so are calibration reports with different `bins`, since ECE depends
+on the binning.
 
 ## Do your humans agree with your judge?
 

@@ -86,14 +86,15 @@ exit code: `1` when `flagged` is true, `0` when false, `2` on bad input.
 ## `diff`
 
 `juryrig diff BEFORE AFTER --json` compares two reports from the same
-subcommand (`audit` or `agree`) and emits `"report": "diff"` with
+subcommand (`audit`, `agree`, `calibrate` or `rubric`) and emits `"report": "diff"` with
 `compared` (the kind diffed), `tolerance`, `regressed`, `regressions`,
 `improvements`, `warnings`, and the full `changes` (each with `scope`,
 `metric`, `before`, `after`, `delta` and `direction`) and `statuses`
 (newly flagged, passing, skipped or measured). It exits 1 when `regressed`
 is true. A newly **skipped** audit counts as a regression: losing coverage
 must not read as an improvement. Reports of different kinds or schema
-versions are refused with exit 2.
+versions are refused with exit 2, as are `calibrate` reports with different
+`bins` — ECE depends on the binning, so the delta would measure that.
 
 ## Streaming (`--stream`)
 

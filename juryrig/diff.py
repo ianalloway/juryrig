@@ -48,7 +48,31 @@ _PAIR_METRICS: tuple[tuple[str, int], ...] = (
     ("mean_abs_delta", _WORSE_IF_HIGHER),
 )
 
-SUPPORTED = ("audit", "agree")
+# Flat reports: (scope, metrics, fields whose change makes a comparison
+# meaningless, fields whose change only warrants a warning).
+_Metrics = tuple[tuple[str, int], ...]
+_FLAT: dict[str, tuple[str, _Metrics, tuple[str, ...], tuple[str, ...]]] = {
+    "calibrate": (
+        "calibration",
+        (("expected_calibration_error", _WORSE_IF_HIGHER),
+         ("brier_score", _WORSE_IF_HIGHER)),
+        # ECE is a function of the binning: the same scores give a different
+        # ECE under different bins, so a delta across bin counts measures the
+        # binning change, not the judge.
+        ("bins",),
+        ("pairs",),
+    ),
+    "rubric": (
+        "rubric",
+        (("mean_spread", _WORSE_IF_HIGHER),
+         ("max_spread", _WORSE_IF_HIGHER),
+         ("widest_gap", _WORSE_IF_HIGHER)),
+        (),
+        ("cases", "variants", "rubrics"),
+    ),
+}
+
+SUPPORTED = ("audit", "agree", *_FLAT)
 
 
 @dataclass(frozen=True)
@@ -286,6 +310,48 @@ def _diff_agree(before: dict, after: dict, tolerance: float):
     return changes, statuses, warnings
 
 
+def _diff_flat(kind: str, before: dict, after: dict, tolerance: float):
+    scope, metrics, must_match, should_match = _FLAT[kind]
+    for key in must_match:
+        if before.get(key) != after.get(key):
+            raise ValueError(
+                f"{kind} reports differ in {key} ({before.get(key)} vs "
+                f"{after.get(key)}); re-run one so they match, since the "
+                "metrics are not comparable across it."
+            )
+    warnings = [
+        f"{key} differ ({_short(before.get(key))} before, "
+        f"{_short(after.get(key))} after); a metric can move because the "
+        "inputs changed, not the judge"
+        for key in should_match
+        if before.get(key) != after.get(key)
+    ]
+    statuses: list[StatusChange] = []
+    if not before.get("flagged") and after.get("flagged"):
+        statuses.append(StatusChange(scope, "newly_flagged", regression=True))
+    elif before.get("flagged") and not after.get("flagged"):
+        statuses.append(StatusChange(scope, "newly_passing", regression=False))
+    changes = [
+        Change(
+            scope=scope,
+            metric=metric,
+            before=_number(before.get(metric)),
+            after=_number(after.get(metric)),
+            worse_if=worse_if,
+            tolerance=tolerance,
+        )
+        for metric, worse_if in metrics
+    ]
+    return changes, statuses, warnings
+
+
+def _short(value: object) -> str:
+    """A field value for a warning, without dumping a whole list."""
+    if isinstance(value, list):
+        return f"{len(value)} item(s)"
+    return repr(value)
+
+
 def diff_reports(
     before: dict, after: dict, *, tolerance: float = DEFAULT_TOLERANCE
 ) -> ReportDiff:
@@ -315,6 +381,8 @@ def diff_reports(
         changes, statuses, warnings = _diff_audit(before, after, tolerance)
     elif kind == "agree":
         changes, statuses, warnings = _diff_agree(before, after, tolerance)
+    elif kind in _FLAT:
+        changes, statuses, warnings = _diff_flat(kind, before, after, tolerance)
     else:
         raise ValueError(
             f"diff supports {', '.join(SUPPORTED)} reports, not {kind!r}."

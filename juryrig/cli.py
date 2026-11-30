@@ -1300,7 +1300,8 @@ def build_diff_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="juryrig diff",
         description="Compare two saved --json reports from the same "
-        "subcommand (audit or agree). Exits 1 if the judge got worse: a "
+        "subcommand (audit, agree, calibrate or rubric). Exits 1 if the "
+        "judge got worse: a "
         "metric moved the wrong way past --tolerance, an audit newly "
         "flagged, or an audit that used to run no longer does.",
     )
