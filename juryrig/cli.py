@@ -100,6 +100,28 @@ def _emit_json(report: str, payload: dict) -> str:
     )
 
 
+_STREAM_HELP = (
+    "Emit one JSON object per line as the run progresses (JSONL): a "
+    '"progress" line per finished case, then a final "report" line carrying '
+    "the same payload --json would have printed. For long runs over large "
+    "case sets, where waiting for one blob at the end tells you nothing "
+    "about whether anything is happening."
+)
+
+
+def _stream(kind: str, payload: dict, out=None) -> None:
+    """Write one JSONL record and flush it.
+
+    Flushed per line on purpose: unflushed, a piped run would deliver the
+    whole stream at exit, which is exactly the behaviour --stream exists to
+    avoid. One compact line per record, because a consumer reads these with
+    a line-oriented parser.
+    """
+    stream = sys.stdout if out is None else out
+    stream.write(json.dumps({"type": kind, **payload}) + "\n")
+    stream.flush()
+
+
 def _parse_case(entry: object, location: str) -> tuple[str, str, str]:
     if not isinstance(entry, dict):
         raise ValueError(f"{location} must be an object.")
@@ -424,6 +446,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--json", action="store_true", help="Emit the report as JSON."
     )
+    parser.add_argument("--stream", action="store_true", help=_STREAM_HELP)
     return parser
 
 
@@ -471,6 +494,7 @@ def _build_multi_judge_parser(
         help="Parallel judge calls (default: 1).",
     )
     parser.add_argument("--json", action="store_true", help=json_help)
+    parser.add_argument("--stream", action="store_true", help=_STREAM_HELP)
     parser.add_argument(
         "--fmt",
         choices=("ascii", "markdown"),
@@ -547,6 +571,15 @@ def main_audit(argv: list[str]) -> int:
             runs=args.runs,
             thresholds=thresholds,
             max_workers=args.workers,
+            on_event=(
+                (
+                    lambda audit, index, fields: _stream(
+                        "progress", {"audit": audit, "case": index, **fields}
+                    )
+                )
+                if args.stream
+                else None
+            ),
         )
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"juryrig: {exc}", file=sys.stderr)
@@ -554,7 +587,17 @@ def main_audit(argv: list[str]) -> int:
 
     warn_skipped(report)
     usage = judge.usage()
-    if args.json:
+    if args.stream:
+        payload = report_to_dict(report)
+        payload["usage"] = usage_to_dict(usage)
+        # The final record carries exactly what --json would have printed,
+        # so a consumer can ignore the progress lines and still get the whole
+        # report from the last line.
+        _stream(
+            "report",
+            {"schema_version": SCHEMA_VERSION, "report": "audit", **payload},
+        )
+    elif args.json:
         payload = report_to_dict(report)
         payload["usage"] = usage_to_dict(usage)
         print(_emit_json("audit", payload))
@@ -606,13 +649,30 @@ def main_agree(argv: list[str]) -> int:
             epsilon=args.epsilon,
             thresholds=thresholds,
             max_workers=args.workers,
+            on_score=(
+                (
+                    lambda judge_name, case_index, score: _stream(
+                        "progress",
+                        {"judge": judge_name, "case": case_index, "score": score},
+                    )
+                )
+                if args.stream
+                else None
+            ),
         )
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"juryrig: {exc}", file=sys.stderr)
         return 2
 
     usage = per_judge_usage(judges)
-    if args.json:
+    if args.stream:
+        payload = report.to_dict()
+        payload["usage"] = usage
+        _stream(
+            "report",
+            {"schema_version": SCHEMA_VERSION, "report": "agree", **payload},
+        )
+    elif args.json:
         payload = report.to_dict()
         payload["usage"] = usage
         print(_emit_json("agree", payload))
@@ -655,6 +715,16 @@ def main_atlas(argv: list[str]) -> int:
             epsilon=args.epsilon,
             thresholds=thresholds,
             max_workers=args.workers,
+            on_score=(
+                (
+                    lambda judge_name, case_index, score: _stream(
+                        "progress",
+                        {"judge": judge_name, "case": case_index, "score": score},
+                    )
+                )
+                if args.stream
+                else None
+            ),
         )
         atlas = disagreement_atlas_from_report(report, ranking=args.ranking)
     except (OSError, ValueError, RuntimeError) as exc:
@@ -662,6 +732,14 @@ def main_atlas(argv: list[str]) -> int:
         return 2
 
     usage = per_judge_usage(judges)
+    if args.stream:
+        payload = atlas.to_dict()
+        payload["usage"] = usage
+        _stream(
+            "report",
+            {"schema_version": SCHEMA_VERSION, "report": "atlas", **payload},
+        )
+        return 0
     if args.json:
         payload = atlas.to_dict()
         payload["usage"] = usage

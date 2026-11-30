@@ -77,6 +77,26 @@ exit code: `1` when `flagged` is true, `0` when false, `2` on bad input.
   `flagged: true` means "add cases", not "ignore". Each carries the `thresholds` it was judged against, so a
   stored report still explains its own verdict.
 
+## Streaming (`--stream`)
+
+`audit`, `agree` and `atlas` accept `--stream`, which writes JSON Lines
+instead of one blob: a `{"type": "progress", ...}` record as each case
+finishes, then a single `{"type": "report", ...}` record last.
+
+- `audit` progress records carry `audit` (`position`, `consistency`,
+  `verbosity` or `injection`), `case` (its index in the case file),
+  `prompt`, and that audit's per-case fields.
+- `agree` and `atlas` progress records carry `judge`, `case` and `score`,
+  one per cell of the judge-by-case grid.
+- The final `report` record carries `schema_version`, `report`, and exactly
+  the payload `--json` would print. **A consumer that only wants the result
+  can read the last line and ignore the rest.**
+
+Records are compact, one per line, and flushed as written, so a pipe sees
+them as they happen. They arrive in case order even with `--workers`, so a
+result computed early may be reported slightly later. `--stream` takes
+precedence over `--json`, and the exit code still reflects the verdict.
+
 ## `calibrate`
 
 ```json

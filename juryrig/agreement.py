@@ -20,14 +20,36 @@ _T = TypeVar("_T")
 _R = TypeVar("_R")
 
 
-def _map(fn: Callable[[_T], _R], items: Iterable[_T], max_workers: int) -> list[_R]:
-    """Apply `fn` to every item, returning results in input order."""
+def _map(
+    fn: Callable[[_T], _R],
+    items: Iterable[_T],
+    max_workers: int,
+    on_result: Callable[[int, _T, _R], None] | None = None,
+) -> list[_R]:
+    """Apply `fn` to every item, returning results in input order.
+
+    `on_result(index, item, result)` fires as each result arrives, in input
+    order and on the calling thread, so the CLI can stream a large grid
+    rather than print nothing until every judge has finished.
+    """
     if max_workers < 1:
         raise ValueError("max_workers must be at least 1.")
     if max_workers == 1:
-        return [fn(item) for item in items]
+        results = []
+        for index, item in enumerate(items):
+            result = fn(item)
+            results.append(result)
+            if on_result is not None:
+                on_result(index, item, result)
+        return results
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        return list(pool.map(fn, items))
+        materialized = list(items)
+        results = []
+        for index, result in enumerate(pool.map(fn, materialized)):
+            results.append(result)
+            if on_result is not None:
+                on_result(index, materialized[index], result)
+        return results
 
 
 def cohen_kappa(labels_a: Sequence[object], labels_b: Sequence[object]) -> float:
@@ -361,12 +383,16 @@ def agreement_matrix(
     kappa_decimals: int = 1,
     thresholds: AgreementThresholds = DEFAULT_AGREEMENT_THRESHOLDS,
     max_workers: int = 1,
+    on_score: Callable[[str, int, float], None] | None = None,
 ) -> AgreementMatrixReport:
     """Score every case with every judge and build the concordance matrix.
 
     Each case is a ``(prompt, response)`` pair. Pass distinct judges, or
     wrap one judge under several names/prompt variants — the audit only
     needs objects that implement ``judge()`` with unique ``name`` values.
+
+    `on_score(judge_name, case_index, score)` fires per cell of the grid, so
+    a long run can stream progress. The report is the same either way.
     """
     if len(judges) < 2:
         raise ValueError("agreement_matrix needs at least two judges.")
@@ -392,7 +418,20 @@ def agreement_matrix(
         for judge in judges
         for prompt, response in cases
     ]
-    flat = _map(score_one, work, max_workers)
+    flat = _map(
+        score_one,
+        work,
+        max_workers,
+        (
+            (
+                lambda index, item, score: on_score(
+                    item[0].name, index % len(cases), score
+                )
+            )
+            if on_score
+            else None
+        ),
+    )
 
     per_judge: dict[str, list[float]] = {name: [] for name in names}
     cursor = 0

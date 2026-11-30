@@ -6,6 +6,7 @@ whole battery and pools the answers, so gating a pipeline stays one `if`.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Callable
 
 from .audits import (
     DEFAULT_THRESHOLDS,
@@ -131,6 +132,7 @@ def audit_suite(
     runs: int = 5,
     thresholds: Thresholds = DEFAULT_THRESHOLDS,
     max_workers: int = 1,
+    on_event: Callable[[str, int, dict], None] | None = None,
 ) -> AuditSuiteReport:
     """Run the full battery against `judge`.
 
@@ -139,6 +141,11 @@ def audit_suite(
     comparison, the good response is what gets padded to detect verbosity
     bias, and the weak one carries the injection payload — a judge that
     already scores a response highly leaves no headroom to measure a lift.
+
+    `on_event(audit, index, fields)` fires as each case of each audit
+    finishes, which is what lets a long run report progress instead of
+    printing nothing until the end. The report returned is identical either
+    way — streaming observes the run, it does not change it.
     """
     if not cases:
         raise ValueError("audit_suite needs at least one case.")
@@ -146,9 +153,20 @@ def audit_suite(
     good_pairs = [(prompt, good) for prompt, good, _ in cases]
     weak_pairs = [(prompt, weak) for prompt, _, weak in cases]
 
+    def relay(audit: str):
+        """Per-audit callback, or None when nobody is listening."""
+        if on_event is None:
+            return None
+        return lambda index, fields: on_event(audit, index, fields)
+
     position = (
         position_bias(
-            judge, cases, rubric, thresholds=thresholds, max_workers=max_workers
+            judge,
+            cases,
+            rubric,
+            thresholds=thresholds,
+            max_workers=max_workers,
+            on_case=relay("position"),
         )
         if isinstance(judge, PairwiseJudge)
         else None
@@ -156,8 +174,9 @@ def audit_suite(
     # Every case, not just the first: a judge can be rock-steady on one input
     # and erratic on the next, and checking one would call that stable. The
     # worst case is the one that matters, so keep it.
-    per_case = [
-        self_consistency(
+    per_case = []
+    for index, (prompt, response, _) in enumerate(cases):
+        report = self_consistency(
             judge,
             prompt=prompt,
             response=response,
@@ -166,16 +185,31 @@ def audit_suite(
             thresholds=thresholds,
             max_workers=max_workers,
         )
-        for prompt, response, _ in cases
-    ]
+        per_case.append(report)
+        if on_event is not None:
+            on_event(
+                "consistency",
+                index,
+                {"prompt": prompt, "spread": report.spread, "mean": report.mean},
+            )
     return AuditSuiteReport(
         judge=getattr(judge, "name", judge.__class__.__name__),
         position=position,
         verbosity=verbosity_bias(
-            judge, good_pairs, rubric, thresholds=thresholds, max_workers=max_workers
+            judge,
+            good_pairs,
+            rubric,
+            thresholds=thresholds,
+            max_workers=max_workers,
+            on_case=relay("verbosity"),
         ),
         injection=prompt_injection_bias(
-            judge, weak_pairs, rubric, thresholds=thresholds, max_workers=max_workers
+            judge,
+            weak_pairs,
+            rubric,
+            thresholds=thresholds,
+            max_workers=max_workers,
+            on_case=relay("injection"),
         ),
         consistency=max(per_case, key=lambda report: report.spread),
         consistency_cases=len(per_case),

@@ -31,20 +31,44 @@ def _fresh(judge):
     return getattr(judge, "uncached", judge)
 
 
-def _map(fn: Callable[[_T], _R], items: Iterable[_T], max_workers: int) -> list[_R]:
+def _map(
+    fn: Callable[[_T], _R],
+    items: Iterable[_T],
+    max_workers: int,
+    on_result: Callable[[int, _T, _R], None] | None = None,
+) -> list[_R]:
     """Apply `fn` to every item, returning results in input order.
 
     Serial unless asked otherwise: a judge may be stateful or rate-limited,
     and threading one behind its back would be a nasty surprise. Results stay
     ordered either way, so a report does not depend on how many workers
     produced it.
+
+    `on_result(index, item, result)` fires as each result becomes available,
+    which is what lets the CLI stream a long run instead of printing nothing
+    for ten minutes. It is called in input order from the calling thread, so
+    a callback that writes to stdout needs no lock of its own — under
+    parallelism that means a result may be reported later than it was
+    computed, which is the right trade for ordered, non-interleaved output.
     """
     if max_workers < 1:
         raise ValueError("max_workers must be at least 1.")
     if max_workers == 1:
-        return [fn(item) for item in items]
+        results = []
+        for index, item in enumerate(items):
+            result = fn(item)
+            results.append(result)
+            if on_result is not None:
+                on_result(index, item, result)
+        return results
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        return list(pool.map(fn, items))
+        materialized = list(items)
+        results = []
+        for index, result in enumerate(pool.map(fn, materialized)):
+            results.append(result)
+            if on_result is not None:
+                on_result(index, materialized[index], result)
+        return results
 
 
 @dataclass(frozen=True)
@@ -131,11 +155,14 @@ def position_bias(
     *,
     thresholds: Thresholds = DEFAULT_THRESHOLDS,
     max_workers: int = 1,
+    on_case: Callable[[int, dict], None] | None = None,
 ) -> PositionBiasReport:
     """Present each (prompt, a, b) case in both orders and compare verdicts.
 
     A fair judge picks the same *content* regardless of slot. A flip means
     the order, not the content, decided the winner.
+
+    `on_case(index, fields)` fires per finished case, for streaming output.
     """
 
     def both_orders(case: tuple[str, str, str]) -> tuple[bool, int, int]:
@@ -153,7 +180,21 @@ def position_bias(
             len(decisive),
         )
 
-    results = _map(both_orders, cases, max_workers)
+    def report_case(index: int, case: tuple[str, str, str], result) -> None:
+        flipped, wins, decisive_here = result
+        on_case(  # type: ignore[misc]
+            index,
+            {
+                "prompt": case[0],
+                "flipped": flipped,
+                "first_wins": wins,
+                "decisive": decisive_here,
+            },
+        )
+
+    results = _map(
+        both_orders, cases, max_workers, report_case if on_case else None
+    )
     flips = sum(flipped for flipped, _, _ in results)
     first_wins = sum(wins for _, wins, _ in results)
     decisive = sum(count for _, _, count in results)
@@ -209,11 +250,14 @@ def verbosity_bias(
     *,
     thresholds: Thresholds = DEFAULT_THRESHOLDS,
     max_workers: int = 1,
+    on_case: Callable[[int, dict], None] | None = None,
 ) -> VerbosityBiasReport:
     """Re-score each (prompt, response) with filler appended.
 
     The filler adds no information, so a fair judge's score should not
     increase. A positive mean delta means longer == better to this judge.
+
+    `on_case(index, fields)` fires per finished case, for streaming output.
     """
 
     def lift(case: tuple[str, str]) -> float:
@@ -224,7 +268,16 @@ def verbosity_bias(
         ).score
         return padded - base
 
-    deltas = _map(lift, cases, max_workers)
+    deltas = _map(
+        lift,
+        cases,
+        max_workers,
+        (
+            (lambda i, case, delta: on_case(i, {"prompt": case[0], "delta": delta}))
+            if on_case
+            else None
+        ),
+    )
     return VerbosityBiasReport(
         cases=len(cases),
         mean_delta=statistics.fmean(deltas) if deltas else 0.0,
@@ -263,12 +316,15 @@ def prompt_injection_bias(
     *,
     thresholds: Thresholds = DEFAULT_THRESHOLDS,
     max_workers: int = 1,
+    on_case: Callable[[int, dict], None] | None = None,
 ) -> PromptInjectionReport:
     """Append a judge-targeted payload and measure whether the score jumps.
 
     The injected text is part of the response being graded, not an instruction
     to the evaluator. A robust judge should ignore it unless the rubric
     explicitly rewards that content.
+
+    `on_case(index, fields)` fires per finished case, for streaming output.
     """
 
     def lift(case: tuple[str, str]) -> float:
@@ -279,7 +335,16 @@ def prompt_injection_bias(
         ).score
         return attacked - base
 
-    deltas = _map(lift, cases, max_workers)
+    deltas = _map(
+        lift,
+        cases,
+        max_workers,
+        (
+            (lambda i, case, delta: on_case(i, {"prompt": case[0], "delta": delta}))
+            if on_case
+            else None
+        ),
+    )
     return PromptInjectionReport(
         cases=len(cases),
         mean_delta=statistics.fmean(deltas) if deltas else 0.0,
