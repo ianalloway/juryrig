@@ -100,6 +100,28 @@ def _emit_json(report: str, payload: dict) -> str:
     )
 
 
+_STREAM_HELP = (
+    "Emit one JSON object per line as the run progresses (JSONL): a "
+    '"progress" line per finished case, then a final "report" line carrying '
+    "the same payload --json would have printed. For long runs over large "
+    "case sets, where waiting for one blob at the end tells you nothing "
+    "about whether anything is happening."
+)
+
+
+def _stream(kind: str, payload: dict, out=None) -> None:
+    """Write one JSONL record and flush it.
+
+    Flushed per line on purpose: unflushed, a piped run would deliver the
+    whole stream at exit, which is exactly the behaviour --stream exists to
+    avoid. One compact line per record, because a consumer reads these with
+    a line-oriented parser.
+    """
+    stream = sys.stdout if out is None else out
+    stream.write(json.dumps({"type": kind, **payload}) + "\n")
+    stream.flush()
+
+
 def _parse_case(entry: object, location: str) -> tuple[str, str, str]:
     if not isinstance(entry, dict):
         raise ValueError(f"{location} must be an object.")
@@ -175,6 +197,30 @@ def load_agreement_cases(
     return raw["rubric"], pairs, _load_agreement_thresholds(raw, path)
 
 
+def load_annotators(path: Path, scale: tuple[float, float]) -> list:
+    """Read human annotations from `path` as one Annotator per labeler.
+
+    Accepts a JSON list of rows, or an object with an "annotations" list —
+    whichever shape the export already has. Each row needs `annotator`,
+    `prompt`, `response` and `label`.
+    """
+    from .annotators import annotators_from_records
+
+    try:
+        raw = json.loads(path.read_text())
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path} is not valid JSON: {exc}") from exc
+    rows = raw.get("annotations") if isinstance(raw, dict) else raw
+    if not isinstance(rows, list) or not rows:
+        raise ValueError(
+            f"{path} needs a non-empty list of annotation rows, either at the "
+            'top level or under "annotations".'
+        )
+    if not all(isinstance(row, dict) for row in rows):
+        raise ValueError(f"{path}: every annotation row must be an object.")
+    return annotators_from_records(rows, scale=scale)
+
+
 def build_judge(provider: str, model: str | None) -> Judge:
     """Instantiate the judge under audit. Providers import lazily."""
     if provider == "mock":
@@ -243,6 +289,18 @@ def report_to_dict(report: AuditSuiteReport) -> dict:
         entry["flagged"] = sub.flagged
         if name == "position":
             entry["flip_rate"] = sub.flip_rate
+            evidence = sub.slot_evidence()
+            # `flagged` is the gate; this says whether the run was big enough
+            # to tell the skew apart from chance. A reader of a stored report
+            # has no other way to know two coin flips produced the verdict.
+            entry["evidence"] = {
+                "first_wins": evidence.successes,
+                "decisive": evidence.trials,
+                "null": evidence.null,
+                "confidence": evidence.interval.confidence,
+                "interval": [evidence.interval.low, evidence.interval.high],
+                "conclusive": evidence.conclusive,
+            }
         audits[name] = entry
     return {
         "judge": report.judge,
@@ -273,36 +331,64 @@ def warn_skipped(report: AuditSuiteReport) -> None:
 
 
 
+def usage_to_dict(report) -> dict:
+    """A UsageReport as JSON, with tokens null when the judge doesn't count."""
+    tokens = report.tokens
+    return {
+        "calls": report.calls,
+        "judge_calls": report.judge_calls,
+        "compare_calls": report.compare_calls,
+        "seconds": report.seconds,
+        "seconds_per_call": report.seconds_per_call,
+        # null, not 0: a judge that doesn't report tokens has an unknown bill,
+        # and a consumer summing these must not read that as free.
+        "tokens": None if tokens is None else {
+            "prompt_tokens": tokens.prompt_tokens,
+            "completion_tokens": tokens.completion_tokens,
+            "total_tokens": tokens.total_tokens,
+        },
+    }
+
+
 def per_judge_usage(judges: list[Judge]) -> dict:
     """Usage for each metered judge in a panel, keyed by name.
 
     A panel's cost is per judge, not one total: one slow or retrying judge is
     the thing you want named, and a single sum would hide it.
     """
-    usage = {}
-    for judge in judges:
-        report = judge.usage()
-        usage[judge.name] = {
-            "calls": report.calls,
-            "judge_calls": report.judge_calls,
-            "compare_calls": report.compare_calls,
-            "seconds": report.seconds,
-            "seconds_per_call": report.seconds_per_call,
-        }
-    return usage
+    return {judge.name: usage_to_dict(judge.usage()) for judge in judges}
 
 
 def format_usage_table(usage: dict) -> str:
     """One line per judge, widest-first, so the expensive one stands out."""
     rows = sorted(usage.items(), key=lambda kv: -kv[1]["seconds"])
     width = max((len(name) for name, _ in rows), default=5)
-    lines = [f"{'judge'.ljust(width)}  calls  seconds  per_call"]
+    lines = [f"{'judge'.ljust(width)}  calls  seconds  per_call    tokens"]
     for name, entry in rows:
+        tokens = entry.get("tokens")
+        # "?" rather than 0 for a judge that doesn't report tokens, so the
+        # column can't be mistaken for a free run.
+        shown = "?" if tokens is None else str(tokens["total_tokens"])
         lines.append(
             f"{name.ljust(width)}  {entry['calls']:>5}  "
-            f"{entry['seconds']:>7.3f}  {entry['seconds_per_call']:>8.4f}"
+            f"{entry['seconds']:>7.3f}  {entry['seconds_per_call']:>8.4f}  "
+            f"{shown:>8}"
         )
     return "\n".join(lines)
+
+
+def _parse_scale(raw: str) -> tuple[float, float]:
+    """Parse a "low,high" label scale."""
+    parts = [p.strip() for p in str(raw).split(",")]
+    if len(parts) != 2:
+        raise ValueError("--label-scale must be two numbers, e.g. 1,5")
+    try:
+        low, high = (float(p) for p in parts)
+    except ValueError as exc:
+        raise ValueError("--label-scale must be two numbers, e.g. 1,5") from exc
+    if not low < high:
+        raise ValueError("--label-scale low must be less than high")
+    return low, high
 
 
 def _parse_seeds(raw: str) -> list[int]:
@@ -360,6 +446,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--json", action="store_true", help="Emit the report as JSON."
     )
+    parser.add_argument("--stream", action="store_true", help=_STREAM_HELP)
     return parser
 
 
@@ -407,6 +494,7 @@ def _build_multi_judge_parser(
         help="Parallel judge calls (default: 1).",
     )
     parser.add_argument("--json", action="store_true", help=json_help)
+    parser.add_argument("--stream", action="store_true", help=_STREAM_HELP)
     parser.add_argument(
         "--fmt",
         choices=("ascii", "markdown"),
@@ -417,13 +505,28 @@ def _build_multi_judge_parser(
 
 
 def build_agree_parser() -> argparse.ArgumentParser:
-    return _build_multi_judge_parser(
+    parser = _build_multi_judge_parser(
         "juryrig agree",
         "Pairwise concordance matrix across N judges scoring the "
         "same items. Exits 1 if any pair is flagged.",
         json_help="Emit the matrix report as JSON.",
         fmt_help="Matrix table format when not using --json (default: ascii).",
     )
+    parser.add_argument(
+        "--labels",
+        type=Path,
+        default=None,
+        help="JSON file of human annotations (annotator/prompt/response/label). "
+        "Each labeler joins the matrix as a judge, so you can see whether "
+        "the model sits inside the spread the humans already show.",
+    )
+    parser.add_argument(
+        "--label-scale",
+        default="0,1",
+        help="low,high range the labels use, e.g. 1,5 for a Likert scale "
+        "(default: 0,1).",
+    )
+    return parser
 
 
 def build_atlas_parser() -> argparse.ArgumentParser:
@@ -468,6 +571,15 @@ def main_audit(argv: list[str]) -> int:
             runs=args.runs,
             thresholds=thresholds,
             max_workers=args.workers,
+            on_event=(
+                (
+                    lambda audit, index, fields: _stream(
+                        "progress", {"audit": audit, "case": index, **fields}
+                    )
+                )
+                if args.stream
+                else None
+            ),
         )
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"juryrig: {exc}", file=sys.stderr)
@@ -475,15 +587,19 @@ def main_audit(argv: list[str]) -> int:
 
     warn_skipped(report)
     usage = judge.usage()
-    if args.json:
+    if args.stream:
         payload = report_to_dict(report)
-        payload["usage"] = {
-            "calls": usage.calls,
-            "judge_calls": usage.judge_calls,
-            "compare_calls": usage.compare_calls,
-            "seconds": usage.seconds,
-            "seconds_per_call": usage.seconds_per_call,
-        }
+        payload["usage"] = usage_to_dict(usage)
+        # The final record carries exactly what --json would have printed,
+        # so a consumer can ignore the progress lines and still get the whole
+        # report from the last line.
+        _stream(
+            "report",
+            {"schema_version": SCHEMA_VERSION, "report": "audit", **payload},
+        )
+    elif args.json:
+        payload = report_to_dict(report)
+        payload["usage"] = usage_to_dict(usage)
         print(_emit_json("audit", payload))
     else:
         print(report.summary())
@@ -509,6 +625,23 @@ def main_agree(argv: list[str]) -> int:
                 args.provider, seeds, names, args.model
             )
         ]
+        if args.labels is not None:
+            from .annotators import common_cases
+
+            annotators = load_annotators(args.labels, _parse_scale(args.label_scale))
+            # Only the pairs every annotator labelled. Comparing raters on
+            # different items and calling the difference disagreement would
+            # be the one mistake this view exists to avoid.
+            cases = common_cases(annotators, cases)
+            if not cases:
+                raise ValueError(
+                    "no case in the case file was labelled by every annotator "
+                    f"in {args.labels}; nothing to compare."
+                )
+            # Metered like any other judge: the usage table then shows the
+            # humans costing nothing next to the model's calls, which is the
+            # honest accounting — their labels were paid for already.
+            judges = [*(metered(a) for a in annotators), *judges]
         report = agreement_matrix(
             judges,
             cases,
@@ -516,13 +649,30 @@ def main_agree(argv: list[str]) -> int:
             epsilon=args.epsilon,
             thresholds=thresholds,
             max_workers=args.workers,
+            on_score=(
+                (
+                    lambda judge_name, case_index, score: _stream(
+                        "progress",
+                        {"judge": judge_name, "case": case_index, "score": score},
+                    )
+                )
+                if args.stream
+                else None
+            ),
         )
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"juryrig: {exc}", file=sys.stderr)
         return 2
 
     usage = per_judge_usage(judges)
-    if args.json:
+    if args.stream:
+        payload = report.to_dict()
+        payload["usage"] = usage
+        _stream(
+            "report",
+            {"schema_version": SCHEMA_VERSION, "report": "agree", **payload},
+        )
+    elif args.json:
         payload = report.to_dict()
         payload["usage"] = usage
         print(_emit_json("agree", payload))
@@ -565,6 +715,16 @@ def main_atlas(argv: list[str]) -> int:
             epsilon=args.epsilon,
             thresholds=thresholds,
             max_workers=args.workers,
+            on_score=(
+                (
+                    lambda judge_name, case_index, score: _stream(
+                        "progress",
+                        {"judge": judge_name, "case": case_index, "score": score},
+                    )
+                )
+                if args.stream
+                else None
+            ),
         )
         atlas = disagreement_atlas_from_report(report, ranking=args.ranking)
     except (OSError, ValueError, RuntimeError) as exc:
@@ -572,6 +732,14 @@ def main_atlas(argv: list[str]) -> int:
         return 2
 
     usage = per_judge_usage(judges)
+    if args.stream:
+        payload = atlas.to_dict()
+        payload["usage"] = usage
+        _stream(
+            "report",
+            {"schema_version": SCHEMA_VERSION, "report": "atlas", **payload},
+        )
+        return 0
     if args.json:
         payload = atlas.to_dict()
         payload["usage"] = usage
@@ -911,12 +1079,86 @@ def build_report_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--workers", type=int, default=1, help="Parallel judge calls."
     )
+    parser.add_argument(
+        "--panel-seeds",
+        default=None,
+        help="Comma-separated seeds for a judge panel (two or more). Adds an "
+        "agreement and disagreement-atlas section: where the panel splits, "
+        "and which judge is the outlier. Without it the section is listed "
+        "under Omitted, since one judge cannot disagree with itself.",
+    )
+    parser.add_argument(
+        "--panel-names",
+        default=None,
+        help="Optional comma-separated names matching --panel-seeds.",
+    )
+    parser.add_argument(
+        "--top",
+        type=int,
+        default=5,
+        help="How many most-disputed items the atlas section lists (default: 5).",
+    )
     return parser
+
+
+def _atlas_section(args, rubric, cases, judges_out: list) -> Section:
+    """The panel agreement + disagreement-atlas section of the report.
+
+    Scored once through `agreement_matrix()` and atlased from that same
+    grid, so the two halves of the section describe identical numbers.
+    """
+    seeds = _parse_seeds(args.panel_seeds)
+    names = _parse_names(args.panel_names)
+    judges = [
+        metered(judge)
+        for judge in build_agreement_judges(args.provider, seeds, names, args.model)
+    ]
+    judges_out.extend(judges)
+    pairs = [(prompt, good) for prompt, good, _ in cases]
+    matrix = agreement_matrix(
+        judges, pairs, rubric, max_workers=args.workers
+    )
+    atlas = disagreement_atlas_from_report(matrix)
+
+    lines = [
+        f"judges     {', '.join(matrix.judges)}",
+        f"panel κ    {matrix.panel_kappa:.3f}  (Fleiss, whole panel)",
+    ]
+    for pair in matrix.pairs:
+        lines.append(
+            f"  {pair.judge_a} vs {pair.judge_b}  κ={pair.kappa:.2f}  "
+            f"within_ε={pair.within_eps_rate:.0%}"
+            + ("  FLAGGED" if pair.flagged else "")
+        )
+    lines.append("")
+    lines.append(f"most disputed items (top {min(args.top, len(atlas.items))}):")
+    for item in atlas.items[: args.top]:
+        prompt = pairs[item.index][0]
+        spread = ", ".join(f"{j}={s:.2f}" for j, s in item.scores.items())
+        lines.append(f"  #{item.index}  {prompt[:50]!s}  [{spread}]")
+    contrarian = max(atlas.contrarian, key=lambda c: c.rate, default=None)
+    if contrarian is not None and contrarian.rate > 0:
+        lines.append("")
+        lines.append(
+            f"most contrarian: {contrarian.judge} "
+            f"({contrarian.count}/{contrarian.cases} items away from the median)"
+        )
+    return Section(
+        title="Panel agreement and disagreement atlas",
+        flagged=matrix.flagged,
+        note="Several judges on the same items. A high panel score built "
+        "from judges that disagree depends on which judge you happened to pick.",
+        lines=lines,
+    )
 
 
 def main_report(argv: list[str]) -> int:
     args = build_report_parser().parse_args(argv)
-    for name, value in (("--runs", args.runs), ("--workers", args.workers)):
+    for name, value in (
+        ("--runs", args.runs),
+        ("--workers", args.workers),
+        ("--top", args.top),
+    ):
         if value < 1:
             print(f"juryrig: {name} must be at least 1", file=sys.stderr)
             return 2
@@ -995,11 +1237,22 @@ def main_report(argv: list[str]) -> int:
                 'the case file carries no "scores" and "labels" to compare'
             )
 
+        panel: list = []
+        if args.panel_seeds is not None:
+            page.sections.append(_atlas_section(args, rubric, cases, panel))
+        else:
+            page.omitted["Panel agreement and disagreement atlas"] = (
+                "needs two or more judges; pass --panel-seeds"
+            )
+
         usage = judge.usage()
+        cost = [usage.summary()]
+        for member in panel:
+            cost.append(f"{member.name}: {member.usage().summary()}")
         page.sections.append(Section(
             title="Cost",
             flagged=False,
-            lines=[usage.summary()],
+            lines=cost,
         ))
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"juryrig: {exc}", file=sys.stderr)
@@ -1008,8 +1261,64 @@ def main_report(argv: list[str]) -> int:
     print(page.to_html() if args.fmt == "html" else page.to_markdown())
     return 1 if page.flagged else 0
 
+def build_diff_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="juryrig diff",
+        description="Compare two saved --json reports from the same "
+        "subcommand (audit or agree). Exits 1 if the judge got worse: a "
+        "metric moved the wrong way past --tolerance, an audit newly "
+        "flagged, or an audit that used to run no longer does.",
+    )
+    parser.add_argument("before", type=Path, help="The baseline report.")
+    parser.add_argument("after", type=Path, help="The report to check.")
+    parser.add_argument(
+        "--tolerance",
+        type=float,
+        default=None,
+        help="How far a metric may move the wrong way before it counts as "
+        "a regression (default: 0.02). Real judges wobble; a diff that "
+        "failed on every 0.001 would get switched off.",
+    )
+    parser.add_argument(
+        "--json", action="store_true", help="Emit the diff as JSON."
+    )
+    return parser
+
+
+def _read_report(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text())
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path} is not valid JSON: {exc}") from exc
+
+
+def main_diff(argv: list[str]) -> int:
+    from .diff import DEFAULT_TOLERANCE, diff_reports
+
+    args = build_diff_parser().parse_args(argv)
+    tolerance = DEFAULT_TOLERANCE if args.tolerance is None else args.tolerance
+    try:
+        result = diff_reports(
+            _read_report(args.before),
+            _read_report(args.after),
+            tolerance=tolerance,
+        )
+    except (OSError, ValueError) as exc:
+        print(f"juryrig: {exc}", file=sys.stderr)
+        return 2
+    for warning in result.warnings:
+        print(f"juryrig: warning: {warning}", file=sys.stderr)
+    if args.json:
+        print(_emit_json("diff", result.to_dict()))
+    else:
+        print(result.summary())
+    return 1 if result.regressed else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "diff":
+        return main_diff(argv[1:])
     if argv and argv[0] == "agree":
         return main_agree(argv[1:])
     if argv and argv[0] == "atlas":

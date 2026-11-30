@@ -25,6 +25,7 @@ from typing import Mapping
 from urllib.parse import urlsplit
 
 from .judge import Judgment, Verdict
+from .metering import TokenTally, TokenUsage
 from .providers import _COMPARE_INSTRUCTIONS as _COMPARE_SYSTEM
 from .providers import (
     DEFAULT_RETRY,
@@ -33,6 +34,7 @@ from .providers import (
     _http_json,
     _parse_judgment,
     _parse_verdict,
+    _record_tokens,
     _user_message,
 )
 
@@ -92,6 +94,17 @@ class HttpJudge:
         self.temperature = temperature
         self.timeout = timeout
         self.retry = retry
+        self._tokens = TokenTally()
+
+    def token_usage(self) -> TokenUsage:
+        """Tokens the endpoint reported, which stays zero if it reports none.
+
+        Local servers often omit the `usage` block. `metered()` can't tell
+        that apart from a judge that spent nothing, so a local run may show
+        tokens=0 next to a real call count. The call count is the number to
+        trust there.
+        """
+        return self._tokens.usage()
 
     def _auth_headers(self) -> dict[str, str]:
         if self.api_key is not None:
@@ -124,6 +137,7 @@ class HttpJudge:
             timeout=self.timeout,
             retry=self.retry,
         )
+        _record_tokens(self._tokens, body, "prompt_tokens", "completion_tokens")
         try:
             return body["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:

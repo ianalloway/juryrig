@@ -1,0 +1,328 @@
+"""Compare two saved reports and say whether the judge got worse.
+
+The question after a judge-model upgrade, a prompt change or a provider
+switch is not "is this judge acceptable?" — `juryrig audit` answers that —
+but "is it worse than what we had?". A judge can pass every threshold
+before and after while its injection lift doubles, and nothing gates on
+that unless something compares the two runs.
+
+    juryrig audit cases.json --json > before.json
+    # ...upgrade the judge...
+    juryrig audit cases.json --json > after.json
+    juryrig diff before.json after.json      # exits 1 on a regression
+
+Three things count as a regression:
+
+- A metric moving the wrong way by more than `tolerance`. Small movements
+  are noise on any real judge, and a diff that failed on every 0.001 wobble
+  would be switched off within a week.
+- An audit that newly flags.
+- An audit that newly **did not run**. A judge that lost `compare()` would
+  otherwise look like it had improved, by no longer being measured for
+  position bias at all. Losing coverage is losing information.
+
+Reports of different kinds or schema versions are refused, not compared:
+there is no meaningful delta between an `audit` and an `agree`.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+DEFAULT_TOLERANCE = 0.02
+
+# Which way is bad, per metric. +1: a rise is worse. -1: a fall is worse.
+_WORSE_IF_HIGHER = 1
+_WORSE_IF_LOWER = -1
+
+_AUDIT_METRICS: dict[str, tuple[tuple[str, int], ...]] = {
+    "position": (("flip_rate", _WORSE_IF_HIGHER), ("slot_skew", _WORSE_IF_HIGHER)),
+    "verbosity": (("mean_delta", _WORSE_IF_HIGHER), ("max_delta", _WORSE_IF_HIGHER)),
+    "injection": (("mean_delta", _WORSE_IF_HIGHER), ("max_delta", _WORSE_IF_HIGHER)),
+    "consistency": (("spread", _WORSE_IF_HIGHER),),
+}
+
+_PAIR_METRICS: tuple[tuple[str, int], ...] = (
+    ("kappa", _WORSE_IF_LOWER),
+    ("within_eps_rate", _WORSE_IF_LOWER),
+    ("mean_abs_delta", _WORSE_IF_HIGHER),
+)
+
+SUPPORTED = ("audit", "agree")
+
+
+@dataclass(frozen=True)
+class Change:
+    """One metric, before and after."""
+
+    scope: str          # audit name, a judge pair "a|b", or "panel"
+    metric: str
+    before: float | None
+    after: float | None
+    worse_if: int       # +1 when higher is worse, -1 when lower is worse
+    tolerance: float
+
+    @property
+    def delta(self) -> float | None:
+        if self.before is None or self.after is None:
+            return None
+        return self.after - self.before
+
+    @property
+    def direction(self) -> str:
+        """"worse", "better" or "same", judged against the tolerance."""
+        delta = self.delta
+        if delta is None:
+            return "same"
+        signed = delta * self.worse_if
+        if signed > self.tolerance:
+            return "worse"
+        if signed < -self.tolerance:
+            return "better"
+        return "same"
+
+    @property
+    def regression(self) -> bool:
+        return self.direction == "worse"
+
+    def describe(self) -> str:
+        if self.delta is None:
+            return f"{self.scope}.{self.metric}: {self.before} -> {self.after}"
+        return (
+            f"{self.scope}.{self.metric}: {self.before:.4f} -> {self.after:.4f} "
+            f"({self.delta:+.4f}, {self.direction})"
+        )
+
+
+@dataclass(frozen=True)
+class StatusChange:
+    """An audit whose verdict or coverage changed, independent of magnitude."""
+
+    scope: str
+    kind: str           # "newly_flagged", "newly_passing", "newly_skipped", ...
+    regression: bool
+
+    def describe(self) -> str:
+        return f"{self.scope}: {self.kind.replace('_', ' ')}"
+
+
+@dataclass(frozen=True)
+class ReportDiff:
+    report: str
+    tolerance: float
+    changes: tuple[Change, ...] = ()
+    statuses: tuple[StatusChange, ...] = ()
+    warnings: tuple[str, ...] = field(default_factory=tuple)
+
+    @property
+    def regressions(self) -> tuple[str, ...]:
+        found = [s.describe() for s in self.statuses if s.regression]
+        found += [c.describe() for c in self.changes if c.regression]
+        return tuple(found)
+
+    @property
+    def improvements(self) -> tuple[str, ...]:
+        found = [s.describe() for s in self.statuses if not s.regression]
+        found += [c.describe() for c in self.changes if c.direction == "better"]
+        return tuple(found)
+
+    @property
+    def regressed(self) -> bool:
+        return bool(self.regressions)
+
+    def summary(self) -> str:
+        lines = [f"diff of {self.report} reports (tolerance {self.tolerance:g})"]
+        for warning in self.warnings:
+            lines.append(f"  warning: {warning}")
+        if self.regressions:
+            lines.append("regressions:")
+            lines.extend(f"  - {r}" for r in self.regressions)
+        if self.improvements:
+            lines.append("improvements:")
+            lines.extend(f"  + {i}" for i in self.improvements)
+        unchanged = sum(c.direction == "same" for c in self.changes)
+        lines.append(f"unchanged within tolerance: {unchanged}")
+        lines.append("REGRESSED" if self.regressed else "NO REGRESSION")
+        return "\n".join(lines)
+
+    def to_dict(self) -> dict:
+        return {
+            "compared": self.report,
+            "tolerance": self.tolerance,
+            "regressed": self.regressed,
+            "regressions": list(self.regressions),
+            "improvements": list(self.improvements),
+            "warnings": list(self.warnings),
+            "changes": [
+                {
+                    "scope": c.scope,
+                    "metric": c.metric,
+                    "before": c.before,
+                    "after": c.after,
+                    "delta": c.delta,
+                    "direction": c.direction,
+                }
+                for c in self.changes
+            ],
+            "statuses": [
+                {"scope": s.scope, "kind": s.kind, "regression": s.regression}
+                for s in self.statuses
+            ],
+        }
+
+
+def _number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def _audit_metric(entry: dict, metric: str) -> float | None:
+    if metric == "slot_skew":
+        # Stored as a share; the bad quantity is distance from a fair 0.5.
+        wins = _number(entry.get("first_slot_wins"))
+        return None if wins is None else abs(wins - 0.5)
+    return _number(entry.get(metric))
+
+
+def _diff_audit(before: dict, after: dict, tolerance: float):
+    changes: list[Change] = []
+    statuses: list[StatusChange] = []
+    warnings: list[str] = []
+
+    for name, metrics in _AUDIT_METRICS.items():
+        old = (before.get("audits") or {}).get(name)
+        new = (after.get("audits") or {}).get(name)
+        if old is not None and new is None:
+            statuses.append(StatusChange(name, "newly_skipped", regression=True))
+            continue
+        if old is None and new is not None:
+            statuses.append(StatusChange(name, "newly_measured", regression=False))
+            continue
+        if old is None and new is None:
+            continue
+        if not old.get("flagged") and new.get("flagged"):
+            statuses.append(StatusChange(name, "newly_flagged", regression=True))
+        elif old.get("flagged") and not new.get("flagged"):
+            statuses.append(StatusChange(name, "newly_passing", regression=False))
+        for metric, worse_if in metrics:
+            changes.append(
+                Change(
+                    scope=name,
+                    metric=metric,
+                    before=_audit_metric(old, metric),
+                    after=_audit_metric(new, metric),
+                    worse_if=worse_if,
+                    tolerance=tolerance,
+                )
+            )
+
+    old_cases = _case_count(before)
+    new_cases = _case_count(after)
+    if old_cases is not None and new_cases is not None and old_cases != new_cases:
+        warnings.append(
+            f"case counts differ ({old_cases} before, {new_cases} after); "
+            "a metric can move because the cases changed, not the judge"
+        )
+    if before.get("judge") != after.get("judge"):
+        warnings.append(
+            f"judge changed from {before.get('judge')!r} to {after.get('judge')!r}"
+        )
+    return changes, statuses, warnings
+
+
+def _case_count(report: dict) -> int | None:
+    for entry in (report.get("audits") or {}).values():
+        if isinstance(entry, dict) and isinstance(entry.get("cases"), int):
+            return entry["cases"]
+    return None
+
+
+def _diff_agree(before: dict, after: dict, tolerance: float):
+    changes: list[Change] = []
+    statuses: list[StatusChange] = []
+    warnings: list[str] = []
+
+    changes.append(
+        Change(
+            scope="panel",
+            metric="panel_kappa",
+            before=_number(before.get("panel_kappa")),
+            after=_number(after.get("panel_kappa")),
+            worse_if=_WORSE_IF_LOWER,
+            tolerance=tolerance,
+        )
+    )
+    old_pairs = {f"{p['judge_a']}|{p['judge_b']}": p for p in before.get("pairs", [])}
+    new_pairs = {f"{p['judge_a']}|{p['judge_b']}": p for p in after.get("pairs", [])}
+    for key in sorted(old_pairs.keys() | new_pairs.keys()):
+        old, new = old_pairs.get(key), new_pairs.get(key)
+        if old is None or new is None:
+            warnings.append(
+                f"pair {key} is only in the {'after' if old is None else 'before'} "
+                "report; it is not compared"
+            )
+            continue
+        if not old.get("flagged") and new.get("flagged"):
+            statuses.append(StatusChange(key, "newly_flagged", regression=True))
+        elif old.get("flagged") and not new.get("flagged"):
+            statuses.append(StatusChange(key, "newly_passing", regression=False))
+        for metric, worse_if in _PAIR_METRICS:
+            changes.append(
+                Change(
+                    scope=key,
+                    metric=metric,
+                    before=_number(old.get(metric)),
+                    after=_number(new.get(metric)),
+                    worse_if=worse_if,
+                    tolerance=tolerance,
+                )
+            )
+    if before.get("cases") != after.get("cases"):
+        warnings.append(
+            f"case counts differ ({before.get('cases')} before, "
+            f"{after.get('cases')} after)"
+        )
+    return changes, statuses, warnings
+
+
+def diff_reports(
+    before: dict, after: dict, *, tolerance: float = DEFAULT_TOLERANCE
+) -> ReportDiff:
+    """Diff two `--json` reports from the same subcommand."""
+    if not math.isfinite(tolerance) or tolerance < 0:
+        raise ValueError("tolerance must be finite and non-negative.")
+    for label, report in (("before", before), ("after", after)):
+        if not isinstance(report, dict):
+            raise ValueError(f"{label} report must be a JSON object.")
+        if "schema_version" not in report or "report" not in report:
+            raise ValueError(
+                f"{label} report has no schema_version/report fields; "
+                "produce it with --json."
+            )
+    if before["schema_version"] != after["schema_version"]:
+        raise ValueError(
+            f"schema versions differ ({before['schema_version']} vs "
+            f"{after['schema_version']}); re-run the older one to compare."
+        )
+    if before["report"] != after["report"]:
+        raise ValueError(
+            f"cannot compare a {before['report']!r} report with a "
+            f"{after['report']!r} report."
+        )
+    kind = before["report"]
+    if kind == "audit":
+        changes, statuses, warnings = _diff_audit(before, after, tolerance)
+    elif kind == "agree":
+        changes, statuses, warnings = _diff_agree(before, after, tolerance)
+    else:
+        raise ValueError(
+            f"diff supports {', '.join(SUPPORTED)} reports, not {kind!r}."
+        )
+    return ReportDiff(
+        report=kind,
+        tolerance=tolerance,
+        changes=tuple(changes),
+        statuses=tuple(statuses),
+        warnings=tuple(warnings),
+    )

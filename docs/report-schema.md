@@ -11,7 +11,7 @@ Each object carries two identifying fields:
 | Field | Meaning |
 |---|---|
 | `schema_version` | Integer. The version of this contract. Currently `1`. |
-| `report` | Which subcommand produced it: `audit`, `agree`, `atlas`, `calibrate`, `rubric`. |
+| `report` | Which subcommand produced it: `audit`, `agree`, `atlas`, `calibrate`, `rubric`, `diff`. |
 
 **`schema_version` is bumped only on a breaking change**: a field removed or
 renamed, or its type or meaning changed.
@@ -58,12 +58,56 @@ exit code: `1` when `flagged` is true, `0` when false, `2` on bad input.
   can be `false` while part of the battery never executed, so check
   `skipped` as well as `flagged`. The CLI also prints a warning to stderr.
 - `usage` reports what the run cost: `calls`, `judge_calls`,
-  `compare_calls`, `seconds` and `seconds_per_call`. `seconds` is summed per
-  call, so with parallel workers it is total work done, not elapsed time.
+  `compare_calls`, `seconds`, `seconds_per_call` and `tokens`. `seconds` is
+  summed per call, so with parallel workers it is total work done, not
+  elapsed time. `tokens` is `null` when the judge does not report token
+  counts, and otherwise an object with `prompt_tokens`, `completion_tokens`
+  and `total_tokens`. **`null` means unknown, not zero** — summing it as 0
+  would read an unmeasured run as a free one.
 - Each entry under `audits` is `null` when that audit was skipped, otherwise
   the audit's own fields plus a derived `flagged`, and `flip_rate` for
-  `position`. Each carries the `thresholds` it was judged against, so a
+  `position`.
+- `audits.position.evidence` says whether the run was large enough for the
+  slot skew to mean anything: `first_wins` and `decisive` counts, the `null`
+  a fair judge would produce (`0.5`), a Wilson score `interval` at
+  `confidence`, and `conclusive`. **`conclusive: false` does not soften
+  `flagged`** — one case makes two comparisons, and a fair judge wins both
+  slots one run in four, so a flag from a tiny sample is a lead to
+  investigate rather than a finding. `conclusive: false` with
+  `flagged: true` means "add cases", not "ignore". Each carries the `thresholds` it was judged against, so a
   stored report still explains its own verdict.
+
+## `diff`
+
+`juryrig diff BEFORE AFTER --json` compares two reports from the same
+subcommand (`audit` or `agree`) and emits `"report": "diff"` with
+`compared` (the kind diffed), `tolerance`, `regressed`, `regressions`,
+`improvements`, `warnings`, and the full `changes` (each with `scope`,
+`metric`, `before`, `after`, `delta` and `direction`) and `statuses`
+(newly flagged, passing, skipped or measured). It exits 1 when `regressed`
+is true. A newly **skipped** audit counts as a regression: losing coverage
+must not read as an improvement. Reports of different kinds or schema
+versions are refused with exit 2.
+
+## Streaming (`--stream`)
+
+`audit`, `agree` and `atlas` accept `--stream`, which writes JSON Lines
+instead of one blob: a `{"type": "progress", ...}` record as each case
+finishes, then a single `{"type": "report", ...}` record last.
+
+- `audit` progress records carry `audit` (`position`, `consistency`,
+  `verbosity` or `injection`), `case` (its index in the case file),
+  `prompt`, and that audit's per-case fields.
+- `agree` and `atlas` progress records carry `judge`, `case` and `score`,
+  one per cell of the judge-by-case grid.
+- The final `report` record carries `schema_version`, `report`, and exactly
+  the payload `--json` would print. **A consumer that only wants the result
+  can read the last line and ignore the rest.**
+
+Records are compact, one per line, and flushed as written, so a pipe sees
+them as they happen. They arrive in case order even with `--workers`, so a
+result computed early may be reported slightly later. `--stream` takes
+precedence over `--json`, and the exit code still reflects the verdict.
 
 ## `calibrate`
 
@@ -114,9 +158,18 @@ report that a gap exists.
 
 ## `agree` and `atlas`
 
-Both carry a `usage` object keyed by judge name, each with `calls`,
-`judge_calls`, `compare_calls`, `seconds` and `seconds_per_call`. Cost is
-reported per judge, not as one total, so a slow or retrying judge is named.
+`agree` also carries `panel_kappa` (Fleiss' kappa over the whole panel, or
+`null` when it wasn't computed), `panel_flagged`, and `min_panel_kappa`
+under `thresholds`. Pairwise kappa answers "do these two agree?" once per
+pair; `panel_kappa` answers "does the panel agree?" once, which is the
+question a panel verdict actually rests on. `min_panel_kappa` defaults to
+`0.0`, so it fires only on a panel that agrees worse than chance; `panel`
+then appears in `failures` alongside any pair keys.
+
+Both carry a `usage` object keyed by judge name, each with the same fields
+as `audit`'s `usage`: `calls`, `judge_calls`, `compare_calls`, `seconds`,
+`seconds_per_call` and `tokens`. Cost is reported per judge, not as one
+total, so a slow or retrying judge is named.
 
 
 These wrap `AgreementMatrixReport.to_dict()` and the atlas's `to_dict()`

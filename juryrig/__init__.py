@@ -2,7 +2,9 @@
 
 Provider-backed judges (AnthropicJudge, OpenAIJudge) and `HttpJudge` are
 not exported here; import them explicitly from `juryrig.providers` /
-`juryrig.http_judge` when you need a live API.
+`juryrig.http_judge` when you need a live API. Async-judge support lives in
+`juryrig.aio` for the same reason: it starts a background thread, which a
+plain `import juryrig` should never do.
 """
 
 from .agreement import (
@@ -12,6 +14,7 @@ from .agreement import (
     PairAgreement,
     agreement_matrix,
     cohen_kappa,
+    fleiss_kappa,
 )
 from .atlas import (
     ContrarianRate,
@@ -37,11 +40,23 @@ from .audits import (
     verbosity_bias,
     verdict_consistency,
 )
+from .caching import CachedJudge, CachedPairwiseJudge, CacheStats, cached
 from .calibration import brier_score, expected_calibration_error, reliability_table
+from .diff import ReportDiff, diff_reports
+from .evidence import (
+    DEFAULT_CONFIDENCE,
+    Evidence,
+    Interval,
+    proportion_evidence,
+    wilson_interval,
+)
 from .judge import Judge, Judgment, MockJudge, PairwiseJudge
 from .metering import (
     MeteredJudge,
     MeteredPairwiseJudge,
+    TokenCounting,
+    TokenTally,
+    TokenUsage,
     UsageReport,
     metered,
 )
@@ -54,11 +69,17 @@ __all__ = [
     "AgreementMatrixReport",
     "AgreementThresholds",
     "AuditSuiteReport",
+    "CacheStats",
+    "CachedJudge",
+    "CachedPairwiseJudge",
     "ConsistencyReport",
     "ContrarianRate",
     "DEFAULT_AGREEMENT_THRESHOLDS",
+    "DEFAULT_CONFIDENCE",
     "DEFAULT_THRESHOLDS",
     "DisagreementAtlas",
+    "Evidence",
+    "Interval",
     "ItemDisagreement",
     "Judge",
     "Judgment",
@@ -72,25 +93,34 @@ __all__ = [
     "PanelVerdict",
     "PositionBiasReport",
     "PromptInjectionReport",
+    "ReportDiff",
     "RubricSensitivityReport",
     "SplitCluster",
     "Thresholds",
+    "TokenCounting",
+    "TokenTally",
+    "TokenUsage",
     "UsageReport",
     "VerbosityBiasReport",
     "VerdictConsistencyReport",
     "agreement_matrix",
     "audit_suite",
     "brier_score",
+    "cached",
     "cohen_kappa",
+    "diff_reports",
     "disagreement_atlas",
     "disagreement_atlas_from_report",
     "expected_calibration_error",
+    "fleiss_kappa",
     "metered",
     "position_bias",
     "prompt_injection_bias",
+    "proportion_evidence",
     "reliability_table",
     "rubric_sensitivity",
     "self_consistency",
     "verbosity_bias",
     "verdict_consistency",
+    "wilson_interval",
 ]

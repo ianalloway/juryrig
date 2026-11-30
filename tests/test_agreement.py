@@ -102,7 +102,11 @@ class AgreementMatrixTest(unittest.TestCase):
         )
 
         self.assertTrue(report.flagged)
-        self.assertEqual(report.failures, ("strict|lenient",))
+        # "panel" joins the pair failure: these two never agree on any item
+        # and use six distinct labels, so Fleiss' κ is negative — agreement
+        # worse than chance, which is what min_panel_kappa=0.0 catches.
+        self.assertEqual(report.failures, ("strict|lenient", "panel"))
+        self.assertLess(report.panel_kappa, 0.0)
         pair = report.pairs[0]
         self.assertEqual(pair.exact_rate, 0.0)
         self.assertEqual(pair.within_eps_rate, 0.0)

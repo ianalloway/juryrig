@@ -11,6 +11,57 @@ Notable changes to juryrig. Format loosely follows
 
 ### Added
 
+- `juryrig diff BEFORE AFTER` compares two saved `--json` reports from
+  `audit` or `agree` and exits 1 when the judge got worse: a metric moved
+  the wrong way past `--tolerance` (default 0.02), an audit newly flagged,
+  or an audit that used to run no longer does. That last case matters: a
+  judge that lost `compare()` would otherwise look improved, by no longer
+  being measured for position bias. Reports of different kinds or schema
+  versions are refused; differing case counts or judges warn.
+- `juryrig.aio.from_async()` adapts an `async def ajudge` (and optional
+  `acompare`) judge so every audit runs against it unchanged, with
+  coroutines multiplexed on a private event loop and a separate
+  `concurrency` cap for rate-limited APIs. `run_in_thread()` runs an audit
+  from async code without blocking the loop. The adapter only grows
+  `compare()` or `token_usage()` when the judge has the async or plain
+  counterpart. (ROADMAP 0.5.0 candidate.)
+- `cached()` memoizes judge calls across audits and repeated runs, with
+  `cache_stats()`. The two consistency audits reach past the cache for
+  fresh calls — served from a cache their spread would always be 0.0 and a
+  wavering judge would read as flawless — in every wrapper order, and those
+  calls still count in `metered()` usage.
+- Human annotators as judges: `juryrig.annotators.Annotator`,
+  `annotators_from_records()` and `common_cases()` put recorded labels into
+  the agreement matrix and atlas next to model judges, and
+  `juryrig agree --labels FILE --label-scale LOW,HIGH` does it from the
+  shell. Off-scale labels and unlabelled pairs raise rather than being
+  clamped or invented, and only pairs every annotator labelled are
+  compared. (ROADMAP 0.5.0 candidate.)
+- `fleiss_kappa()`, and `panel_kappa` on every agreement report: one
+  chance-corrected agreement figure for the whole panel, where pairwise
+  kappa gave N(N-1)/2. `min_panel_kappa` defaults to 0.0, which fires only
+  on worse-than-chance agreement and adds `panel` to `failures`. Verified
+  against Fleiss' published worked example (0.210).
+- Position-bias evidence: `PositionBiasReport.slot_evidence()` returns a
+  Wilson score interval around the slot skew and whether it rules out the
+  0.5 a fair judge produces; the text summary flags an inconclusive result
+  and the JSON report carries an `evidence` block. `flagged` is unchanged.
+  Also exported: `wilson_interval()`, `proportion_evidence()`.
+- Token accounting: `UsageReport.tokens`, `tokens_per_call` and
+  `projected_tokens()`, filled from the `usage` block `AnthropicJudge`,
+  `OpenAIJudge` and `HttpJudge` receive. Judges that don't report tokens
+  give `None` (`?` in tables, `null` in JSON), never a guessed zero. Your
+  own judge opts in with `token_usage()`; `TokenTally` is a thread-safe
+  counter for it. (ROADMAP 0.4.0 should-have #8, completed.)
+- `--stream` on `audit`, `agree` and `atlas` writes JSON Lines: a
+  `progress` record per finished case and a final `report` record identical
+  to `--json`. Library side, `audit_suite(on_event=...)`, the per-case
+  audits' `on_case` and `agreement_matrix(on_score=...)` expose the same
+  events. (ROADMAP 0.4.0 should-have #7, completed.)
+- `juryrig report --panel-seeds` adds a panel agreement and
+  disagreement-atlas section; without it the section is listed as omitted.
+  (ROADMAP 0.4.0 should-have #9, completed.)
+
 - The browser Space walks through a worked position-bias example and can
   export local JSON audit reports. The exports do not include pasted inputs.
 
@@ -59,6 +110,23 @@ Notable changes to juryrig. Format loosely follows
   and dashboards can consume results without breaking on upgrades. The
   contract and its compatibility policy are documented in
   `docs/report-schema.md`. (ROADMAP 0.4.0 must-have #5.)
+
+### Fixed
+
+- `tests/test_no_redirect.py` closed its HTTP servers' listening sockets
+  with `shutdown()` only, leaking two descriptors and two `ResourceWarning`s
+  per run. The suite now passes under `-W error::ResourceWarning`.
+
+### Changed
+
+- `AgreementMatrixReport.failures` can now include `"panel"`, when Fleiss'
+  kappa for the whole panel is below `min_panel_kappa` (default 0.0, i.e.
+  worse-than-chance agreement). A panel that divided almost always has
+  flagged pairs already, but not provably always — Fleiss pools the
+  judges' marginals, so its chance baseline can exceed every pair's — so in
+  rare cases this can newly fail an `agree` run. Set `min_panel_kappa` to
+  `-1.0` in `agreement_thresholds` to turn the panel gate off; it is the
+  one agreement threshold allowed below zero, since kappa runs from -1.
 
 ## [0.3.2] - 2026-11-05
 

@@ -16,6 +16,7 @@ import urllib.request
 from dataclasses import dataclass
 
 from .judge import Judgment, Verdict
+from .metering import TokenTally, TokenUsage
 
 # Transient by nature: rate limits, timeouts, and upstream hiccups. Anything
 # else (401, 404, 400) means the request itself is wrong and will stay wrong.
@@ -168,6 +169,29 @@ def _http_json(
     raise AssertionError("unreachable")  # pragma: no cover
 
 
+def _record_tokens(
+    tally: TokenTally, body: dict, prompt_key: str, completion_key: str
+) -> None:
+    """Add the reply's reported token counts to `tally`.
+
+    Bookkeeping must never break a working judge, so anything unexpected —
+    no `usage` block, a null, a string, a float — is skipped rather than
+    raised. A self-hosted endpoint that speaks the chat-completions shape
+    without reporting usage is a normal case, not an error; it just means
+    the token total stays at zero for those calls.
+    """
+    usage = body.get("usage")
+    if not isinstance(usage, dict):
+        return
+    counts = []
+    for key in (prompt_key, completion_key):
+        value = usage.get(key)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return
+        counts.append(value)
+    tally.add(counts[0], counts[1])
+
+
 def _first_text_block(blocks: list) -> str:
     """Text of the first text block. Anthropic may lead with non-text blocks."""
     for block in blocks:
@@ -215,6 +239,11 @@ class AnthropicJudge:
         self.model = model
         self.name = name or f"anthropic:{model}"
         self.retry = retry
+        self._tokens = TokenTally()
+
+    def token_usage(self) -> TokenUsage:
+        """Tokens this judge has been billed for, as the API reported them."""
+        return self._tokens.usage()
 
     def judge(self, *, prompt: str, response: str, rubric: str) -> Judgment:
         key = os.environ.get("ANTHROPIC_API_KEY")
@@ -234,6 +263,7 @@ class AnthropicJudge:
             },
             retry=self.retry,
         )
+        _record_tokens(self._tokens, body, "input_tokens", "output_tokens")
         return _parse_judgment(_first_text_block(body["content"]))
 
     def compare(self, *, prompt: str, a: str, b: str, rubric: str) -> Verdict:
@@ -254,6 +284,7 @@ class AnthropicJudge:
             },
             retry=self.retry,
         )
+        _record_tokens(self._tokens, body, "input_tokens", "output_tokens")
         return _parse_verdict(_first_text_block(body["content"]))
 
 
@@ -273,6 +304,11 @@ class OpenAIJudge:
         self.model = model
         self.name = name or f"openai:{model}"
         self.retry = retry
+        self._tokens = TokenTally()
+
+    def token_usage(self) -> TokenUsage:
+        """Tokens this judge has been billed for, as the API reported them."""
+        return self._tokens.usage()
 
     def judge(self, *, prompt: str, response: str, rubric: str) -> Judgment:
         key = os.environ.get("OPENAI_API_KEY")
@@ -294,6 +330,7 @@ class OpenAIJudge:
             },
             retry=self.retry,
         )
+        _record_tokens(self._tokens, body, "prompt_tokens", "completion_tokens")
         return _parse_judgment(body["choices"][0]["message"]["content"])
 
     def compare(self, *, prompt: str, a: str, b: str, rubric: str) -> Verdict:
@@ -316,4 +353,5 @@ class OpenAIJudge:
             },
             retry=self.retry,
         )
+        _record_tokens(self._tokens, body, "prompt_tokens", "completion_tokens")
         return _parse_verdict(body["choices"][0]["message"]["content"])
