@@ -675,6 +675,7 @@ juryrig calibrate labels.json                  # exits 1 if ECE > 0.1
 juryrig calibrate labels.json --max-ece 0.05   # stricter
 juryrig calibrate labels.json --max-brier 0.2  # also limit mean squared prediction error
 juryrig calibrate labels.json --json           # machine-readable
+juryrig calibrate labels.json --worst 5        # inspect the 1-based rows with the largest squared errors
 ```
 
 The file is `{"scores": [...], "labels": [0|1, ...], "bins": 10}`, or

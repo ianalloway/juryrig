@@ -89,6 +89,31 @@ class ExitCodeTest(Harness):
         self.assertEqual(json.loads(out)["bins"], 2)
 
 
+class WorstCasesTest(Harness):
+    def test_ranks_matching_source_rows_with_stable_ties(self):
+        payload = {"cases": [{"score": 0.0, "label": 1}, {"score": 0.5, "label": 1},
+                             {"score": 1.0, "label": 0}]}
+        code, out, _ = self.run_cli(payload, "--worst", "2", "--json")
+        self.assertEqual(code, 1)
+        rows = json.loads(out)["worst_cases"]
+        self.assertEqual([r["row"] for r in rows], [1, 3])
+        self.assertEqual(rows[1], {"row": 3, "score": 1.0, "label": 0,
+                                   "squared_error": 1.0})
+
+    def test_text_limits_to_available_rows_and_default_omits_ranking(self):
+        code, out, _ = self.run_cli(WELL_CALIBRATED, "--worst", "10")
+        self.assertEqual(code, 0)
+        self.assertIn("row 4: score 0.5000, label 0, squared error 0.2500", out)
+        self.assertNotIn("row 5:", out)
+        _, out, _ = self.run_cli(WELL_CALIBRATED, "--json")
+        self.assertNotIn("worst_cases", json.loads(out))
+
+    def test_rejects_nonpositive_limit(self):
+        code, _, err = self.run_cli(WELL_CALIBRATED, "--worst", "0")
+        self.assertEqual(code, 2)
+        self.assertIn("--worst", err)
+
+
 class BadInputTest(Harness):
     def test_rejects_malformed_files(self):
         for payload in (
