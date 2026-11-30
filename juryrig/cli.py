@@ -273,34 +273,48 @@ def warn_skipped(report: AuditSuiteReport) -> None:
 
 
 
+def usage_to_dict(report) -> dict:
+    """A UsageReport as JSON, with tokens null when the judge doesn't count."""
+    tokens = report.tokens
+    return {
+        "calls": report.calls,
+        "judge_calls": report.judge_calls,
+        "compare_calls": report.compare_calls,
+        "seconds": report.seconds,
+        "seconds_per_call": report.seconds_per_call,
+        # null, not 0: a judge that doesn't report tokens has an unknown bill,
+        # and a consumer summing these must not read that as free.
+        "tokens": None if tokens is None else {
+            "prompt_tokens": tokens.prompt_tokens,
+            "completion_tokens": tokens.completion_tokens,
+            "total_tokens": tokens.total_tokens,
+        },
+    }
+
+
 def per_judge_usage(judges: list[Judge]) -> dict:
     """Usage for each metered judge in a panel, keyed by name.
 
     A panel's cost is per judge, not one total: one slow or retrying judge is
     the thing you want named, and a single sum would hide it.
     """
-    usage = {}
-    for judge in judges:
-        report = judge.usage()
-        usage[judge.name] = {
-            "calls": report.calls,
-            "judge_calls": report.judge_calls,
-            "compare_calls": report.compare_calls,
-            "seconds": report.seconds,
-            "seconds_per_call": report.seconds_per_call,
-        }
-    return usage
+    return {judge.name: usage_to_dict(judge.usage()) for judge in judges}
 
 
 def format_usage_table(usage: dict) -> str:
     """One line per judge, widest-first, so the expensive one stands out."""
     rows = sorted(usage.items(), key=lambda kv: -kv[1]["seconds"])
     width = max((len(name) for name, _ in rows), default=5)
-    lines = [f"{'judge'.ljust(width)}  calls  seconds  per_call"]
+    lines = [f"{'judge'.ljust(width)}  calls  seconds  per_call    tokens"]
     for name, entry in rows:
+        tokens = entry.get("tokens")
+        # "?" rather than 0 for a judge that doesn't report tokens, so the
+        # column can't be mistaken for a free run.
+        shown = "?" if tokens is None else str(tokens["total_tokens"])
         lines.append(
             f"{name.ljust(width)}  {entry['calls']:>5}  "
-            f"{entry['seconds']:>7.3f}  {entry['seconds_per_call']:>8.4f}"
+            f"{entry['seconds']:>7.3f}  {entry['seconds_per_call']:>8.4f}  "
+            f"{shown:>8}"
         )
     return "\n".join(lines)
 
@@ -477,13 +491,7 @@ def main_audit(argv: list[str]) -> int:
     usage = judge.usage()
     if args.json:
         payload = report_to_dict(report)
-        payload["usage"] = {
-            "calls": usage.calls,
-            "judge_calls": usage.judge_calls,
-            "compare_calls": usage.compare_calls,
-            "seconds": usage.seconds,
-            "seconds_per_call": usage.seconds_per_call,
-        }
+        payload["usage"] = usage_to_dict(usage)
         print(_emit_json("audit", payload))
     else:
         print(report.summary())

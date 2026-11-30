@@ -58,8 +58,12 @@ exit code: `1` when `flagged` is true, `0` when false, `2` on bad input.
   can be `false` while part of the battery never executed, so check
   `skipped` as well as `flagged`. The CLI also prints a warning to stderr.
 - `usage` reports what the run cost: `calls`, `judge_calls`,
-  `compare_calls`, `seconds` and `seconds_per_call`. `seconds` is summed per
-  call, so with parallel workers it is total work done, not elapsed time.
+  `compare_calls`, `seconds`, `seconds_per_call` and `tokens`. `seconds` is
+  summed per call, so with parallel workers it is total work done, not
+  elapsed time. `tokens` is `null` when the judge does not report token
+  counts, and otherwise an object with `prompt_tokens`, `completion_tokens`
+  and `total_tokens`. **`null` means unknown, not zero** — summing it as 0
+  would read an unmeasured run as a free one.
 - Each entry under `audits` is `null` when that audit was skipped, otherwise
   the audit's own fields plus a derived `flagged`, and `flip_rate` for
   `position`. Each carries the `thresholds` it was judged against, so a
@@ -114,9 +118,10 @@ report that a gap exists.
 
 ## `agree` and `atlas`
 
-Both carry a `usage` object keyed by judge name, each with `calls`,
-`judge_calls`, `compare_calls`, `seconds` and `seconds_per_call`. Cost is
-reported per judge, not as one total, so a slow or retrying judge is named.
+Both carry a `usage` object keyed by judge name, each with the same fields
+as `audit`'s `usage`: `calls`, `judge_calls`, `compare_calls`, `seconds`,
+`seconds_per_call` and `tokens`. Cost is reported per judge, not as one
+total, so a slow or retrying judge is named.
 
 
 These wrap `AgreementMatrixReport.to_dict()` and the atlas's `to_dict()`

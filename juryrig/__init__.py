@@ -42,6 +42,9 @@ from .judge import Judge, Judgment, MockJudge, PairwiseJudge
 from .metering import (
     MeteredJudge,
     MeteredPairwiseJudge,
+    TokenCounting,
+    TokenTally,
+    TokenUsage,
     UsageReport,
     metered,
 )
@@ -75,6 +78,9 @@ __all__ = [
     "RubricSensitivityReport",
     "SplitCluster",
     "Thresholds",
+    "TokenCounting",
+    "TokenTally",
+    "TokenUsage",
     "UsageReport",
     "VerbosityBiasReport",
     "VerdictConsistencyReport",
