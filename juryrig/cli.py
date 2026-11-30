@@ -1176,8 +1176,64 @@ def main_report(argv: list[str]) -> int:
     print(page.to_html() if args.fmt == "html" else page.to_markdown())
     return 1 if page.flagged else 0
 
+def build_diff_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="juryrig diff",
+        description="Compare two saved --json reports from the same "
+        "subcommand (audit or agree). Exits 1 if the judge got worse: a "
+        "metric moved the wrong way past --tolerance, an audit newly "
+        "flagged, or an audit that used to run no longer does.",
+    )
+    parser.add_argument("before", type=Path, help="The baseline report.")
+    parser.add_argument("after", type=Path, help="The report to check.")
+    parser.add_argument(
+        "--tolerance",
+        type=float,
+        default=None,
+        help="How far a metric may move the wrong way before it counts as "
+        "a regression (default: 0.02). Real judges wobble; a diff that "
+        "failed on every 0.001 would get switched off.",
+    )
+    parser.add_argument(
+        "--json", action="store_true", help="Emit the diff as JSON."
+    )
+    return parser
+
+
+def _read_report(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text())
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path} is not valid JSON: {exc}") from exc
+
+
+def main_diff(argv: list[str]) -> int:
+    from .diff import DEFAULT_TOLERANCE, diff_reports
+
+    args = build_diff_parser().parse_args(argv)
+    tolerance = DEFAULT_TOLERANCE if args.tolerance is None else args.tolerance
+    try:
+        result = diff_reports(
+            _read_report(args.before),
+            _read_report(args.after),
+            tolerance=tolerance,
+        )
+    except (OSError, ValueError) as exc:
+        print(f"juryrig: {exc}", file=sys.stderr)
+        return 2
+    for warning in result.warnings:
+        print(f"juryrig: warning: {warning}", file=sys.stderr)
+    if args.json:
+        print(_emit_json("diff", result.to_dict()))
+    else:
+        print(result.summary())
+    return 1 if result.regressed else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "diff":
+        return main_diff(argv[1:])
     if argv and argv[0] == "agree":
         return main_agree(argv[1:])
     if argv and argv[0] == "atlas":

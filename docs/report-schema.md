@@ -11,7 +11,7 @@ Each object carries two identifying fields:
 | Field | Meaning |
 |---|---|
 | `schema_version` | Integer. The version of this contract. Currently `1`. |
-| `report` | Which subcommand produced it: `audit`, `agree`, `atlas`, `calibrate`, `rubric`. |
+| `report` | Which subcommand produced it: `audit`, `agree`, `atlas`, `calibrate`, `rubric`, `diff`. |
 
 **`schema_version` is bumped only on a breaking change**: a field removed or
 renamed, or its type or meaning changed.
@@ -76,6 +76,18 @@ exit code: `1` when `flagged` is true, `0` when false, `2` on bad input.
   investigate rather than a finding. `conclusive: false` with
   `flagged: true` means "add cases", not "ignore". Each carries the `thresholds` it was judged against, so a
   stored report still explains its own verdict.
+
+## `diff`
+
+`juryrig diff BEFORE AFTER --json` compares two reports from the same
+subcommand (`audit` or `agree`) and emits `"report": "diff"` with
+`compared` (the kind diffed), `tolerance`, `regressed`, `regressions`,
+`improvements`, `warnings`, and the full `changes` (each with `scope`,
+`metric`, `before`, `after`, `delta` and `direction`) and `statuses`
+(newly flagged, passing, skipped or measured). It exits 1 when `regressed`
+is true. A newly **skipped** audit counts as a regression: losing coverage
+must not read as an improvement. Reports of different kinds or schema
+versions are refused with exit 2.
 
 ## Streaming (`--stream`)
 

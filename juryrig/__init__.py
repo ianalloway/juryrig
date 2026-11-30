@@ -40,6 +40,7 @@ from .audits import (
 )
 from .caching import CachedJudge, CachedPairwiseJudge, CacheStats, cached
 from .calibration import brier_score, expected_calibration_error, reliability_table
+from .diff import ReportDiff, diff_reports
 from .evidence import (
     DEFAULT_CONFIDENCE,
     Evidence,
@@ -90,6 +91,7 @@ __all__ = [
     "PanelVerdict",
     "PositionBiasReport",
     "PromptInjectionReport",
+    "ReportDiff",
     "RubricSensitivityReport",
     "SplitCluster",
     "Thresholds",
@@ -104,6 +106,7 @@ __all__ = [
     "brier_score",
     "cached",
     "cohen_kappa",
+    "diff_reports",
     "disagreement_atlas",
     "disagreement_atlas_from_report",
     "expected_calibration_error",
