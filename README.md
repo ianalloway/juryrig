@@ -352,6 +352,21 @@ The wrapper only grows a `compare()` when the judge it wraps has one — a
 wrapper that always had one would make a score-only judge look pairwise and
 quietly undo the skipped-audit reporting below.
 
+### Before you run it
+
+```bash
+juryrig estimate cases.json                          # exact call count
+juryrig estimate cases.json --command report --panel 3
+juryrig estimate cases.json --from last-run.json     # + time and tokens
+```
+
+Call counts are exact: the real audits run against an instant stub judge
+and the calls are counted, so the number cannot drift from what the audits
+do. Time and tokens need real calls, so they are projected only from the
+`usage` block of an earlier `--json` report of your judge; without one they
+say "unknown". If any judge in that report didn't report tokens, the token
+projection stays unknown rather than understating the bill.
+
 ## Don't pay twice: caching
 
 Auditing re-asks a judge about overlapping inputs, and running `audit`,

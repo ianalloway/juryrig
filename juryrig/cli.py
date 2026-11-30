@@ -1370,6 +1370,93 @@ def main_report(argv: list[str]) -> int:
     print(page.to_html() if args.fmt == "html" else page.to_markdown())
     return 1 if page.flagged else 0
 
+def build_estimate_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="juryrig estimate",
+        description="Count the judge calls a command would make on this case "
+        "file, without making any. Counts are measured by running the real "
+        "audits against an instant stub judge, so they are exact. Time and "
+        "tokens are projected only from an earlier --json report (--from).",
+    )
+    parser.add_argument("cases", type=Path, help="JSON or JSONL case file.")
+    parser.add_argument(
+        "--command", choices=("audit", "agree", "atlas", "report"),
+        default="audit", help="Which command to estimate (default: audit).",
+    )
+    parser.add_argument("--runs", type=int, default=5, help="Self-consistency repeats.")
+    parser.add_argument(
+        "--panel", type=int, default=None,
+        help="Panel size for agree/atlas (default 2), or for report's panel "
+        "section (default: none).",
+    )
+    parser.add_argument(
+        "--score-only", action="store_true",
+        help="Model a judge without compare(), so the position audit is skipped.",
+    )
+    parser.add_argument(
+        "--from", dest="source", type=Path, default=None,
+        help="An earlier --json report of this judge; its measured seconds and "
+        "tokens per call project this run's.",
+    )
+    parser.add_argument("--json", action="store_true", help="Emit JSON.")
+    return parser
+
+
+def main_estimate(argv: list[str]) -> int:
+    from .estimate import Estimate, count_calls, rates_from_report
+
+    args = build_estimate_parser().parse_args(argv)
+    if args.runs < 1:
+        print("juryrig: --runs must be at least 1", file=sys.stderr)
+        return 2
+    try:
+        raw, cases = _read_case_file(args.cases)
+        rubrics = raw.get("rubrics") if args.cases.suffix.lower() != ".jsonl" else None
+        panel = args.panel
+        if panel is None:
+            panel = 2 if args.command in ("agree", "atlas") else 0
+        judge_calls, compare_calls = count_calls(
+            args.command,
+            cases,
+            raw["rubric"],
+            runs=args.runs,
+            panel_size=panel,
+            rubrics=rubrics if isinstance(rubrics, list) else None,
+            pairwise=not args.score_only,
+        )
+        seconds_per_call = tokens_per_call = None
+        if args.source is not None:
+            seconds_per_call, tokens_per_call = rates_from_report(
+                _read_report(args.source)
+            )
+    except (OSError, ValueError) as exc:
+        print(f"juryrig: {exc}", file=sys.stderr)
+        return 2
+
+    estimate = Estimate(
+        command=args.command,
+        judge_calls=judge_calls,
+        compare_calls=compare_calls,
+        seconds_per_call=seconds_per_call,
+        tokens_per_call=tokens_per_call,
+        source=str(args.source) if args.source else None,
+    )
+    if args.json:
+        print(_emit_json("estimate", {
+            "command": estimate.command,
+            "cases": len(cases),
+            "calls": estimate.calls,
+            "judge_calls": estimate.judge_calls,
+            "compare_calls": estimate.compare_calls,
+            "seconds": estimate.seconds,
+            "tokens": estimate.tokens,
+            "rates_from": estimate.source,
+        }))
+    else:
+        print(estimate.summary())
+    return 0
+
+
 def build_validate_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="juryrig validate",
@@ -1497,6 +1584,8 @@ def main(argv: list[str] | None = None) -> int:
         return main_diff(argv[1:])
     if argv and argv[0] == "validate":
         return main_validate(argv[1:])
+    if argv and argv[0] == "estimate":
+        return main_estimate(argv[1:])
     if argv and argv[0] == "agree":
         return main_agree(argv[1:])
     if argv and argv[0] == "atlas":
