@@ -113,11 +113,14 @@ class CliTest(unittest.TestCase):
         self.assertIn("Calibration", out)
 
     def test_full_file_includes_every_section(self):
-        code, out, _ = run_report(FULL)
+        # "Every section" includes the panel atlas, which needs two or more
+        # judges — so a fully equipped run passes a panel too.
+        code, out, _ = run_report(FULL, "--panel-seeds", "0,1")
 
         self.assertEqual(code, 1)   # the labels are deliberately miscalibrated
         self.assertIn("Rubric sensitivity", out)
         self.assertIn("expected_calibration_error", out)
+        self.assertIn("Panel agreement and disagreement atlas", out)
         self.assertIn("Cost", out)
         self.assertNotIn("## Omitted", out)
 
