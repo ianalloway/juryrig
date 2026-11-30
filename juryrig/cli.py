@@ -175,6 +175,30 @@ def load_agreement_cases(
     return raw["rubric"], pairs, _load_agreement_thresholds(raw, path)
 
 
+def load_annotators(path: Path, scale: tuple[float, float]) -> list:
+    """Read human annotations from `path` as one Annotator per labeler.
+
+    Accepts a JSON list of rows, or an object with an "annotations" list —
+    whichever shape the export already has. Each row needs `annotator`,
+    `prompt`, `response` and `label`.
+    """
+    from .annotators import annotators_from_records
+
+    try:
+        raw = json.loads(path.read_text())
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path} is not valid JSON: {exc}") from exc
+    rows = raw.get("annotations") if isinstance(raw, dict) else raw
+    if not isinstance(rows, list) or not rows:
+        raise ValueError(
+            f"{path} needs a non-empty list of annotation rows, either at the "
+            'top level or under "annotations".'
+        )
+    if not all(isinstance(row, dict) for row in rows):
+        raise ValueError(f"{path}: every annotation row must be an object.")
+    return annotators_from_records(rows, scale=scale)
+
+
 def build_judge(provider: str, model: str | None) -> Judge:
     """Instantiate the judge under audit. Providers import lazily."""
     if provider == "mock":
@@ -331,6 +355,20 @@ def format_usage_table(usage: dict) -> str:
     return "\n".join(lines)
 
 
+def _parse_scale(raw: str) -> tuple[float, float]:
+    """Parse a "low,high" label scale."""
+    parts = [p.strip() for p in str(raw).split(",")]
+    if len(parts) != 2:
+        raise ValueError("--label-scale must be two numbers, e.g. 1,5")
+    try:
+        low, high = (float(p) for p in parts)
+    except ValueError as exc:
+        raise ValueError("--label-scale must be two numbers, e.g. 1,5") from exc
+    if not low < high:
+        raise ValueError("--label-scale low must be less than high")
+    return low, high
+
+
 def _parse_seeds(raw: str) -> list[int]:
     parts = [p.strip() for p in raw.split(",") if p.strip()]
     if len(parts) < 2:
@@ -443,13 +481,28 @@ def _build_multi_judge_parser(
 
 
 def build_agree_parser() -> argparse.ArgumentParser:
-    return _build_multi_judge_parser(
+    parser = _build_multi_judge_parser(
         "juryrig agree",
         "Pairwise concordance matrix across N judges scoring the "
         "same items. Exits 1 if any pair is flagged.",
         json_help="Emit the matrix report as JSON.",
         fmt_help="Matrix table format when not using --json (default: ascii).",
     )
+    parser.add_argument(
+        "--labels",
+        type=Path,
+        default=None,
+        help="JSON file of human annotations (annotator/prompt/response/label). "
+        "Each labeler joins the matrix as a judge, so you can see whether "
+        "the model sits inside the spread the humans already show.",
+    )
+    parser.add_argument(
+        "--label-scale",
+        default="0,1",
+        help="low,high range the labels use, e.g. 1,5 for a Likert scale "
+        "(default: 0,1).",
+    )
+    return parser
 
 
 def build_atlas_parser() -> argparse.ArgumentParser:
@@ -529,6 +582,23 @@ def main_agree(argv: list[str]) -> int:
                 args.provider, seeds, names, args.model
             )
         ]
+        if args.labels is not None:
+            from .annotators import common_cases
+
+            annotators = load_annotators(args.labels, _parse_scale(args.label_scale))
+            # Only the pairs every annotator labelled. Comparing raters on
+            # different items and calling the difference disagreement would
+            # be the one mistake this view exists to avoid.
+            cases = common_cases(annotators, cases)
+            if not cases:
+                raise ValueError(
+                    "no case in the case file was labelled by every annotator "
+                    f"in {args.labels}; nothing to compare."
+                )
+            # Metered like any other judge: the usage table then shows the
+            # humans costing nothing next to the model's calls, which is the
+            # honest accounting — their labels were paid for already.
+            judges = [*(metered(a) for a in annotators), *judges]
         report = agreement_matrix(
             judges,
             cases,
