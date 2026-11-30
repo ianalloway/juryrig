@@ -423,6 +423,7 @@ juryrig cases.json --json > before.json
 # ...upgrade the judge model or change its prompt...
 juryrig cases.json --json > after.json
 juryrig diff before.json after.json   # exits 1 on a regression
+juryrig diff before.json after.json --fmt markdown > comment.md
 ```
 
 A regression is a metric moving the wrong way past `--tolerance` (default

@@ -171,6 +171,43 @@ class ReportDiff:
         lines.append("REGRESSED" if self.regressed else "NO REGRESSION")
         return "\n".join(lines)
 
+    def to_markdown(self) -> str:
+        """The diff as Markdown, for a PR comment.
+
+        Regressions lead, as a table of before / after / delta, so the thing
+        a reviewer has to act on is at the top. Cells are escaped: agreement
+        pair names are written "a|b", and a bare pipe would split the table.
+        """
+        verdict = "❌ Judge regressed" if self.regressed else "✅ No regression"
+        lines = [
+            f"### {verdict}",
+            "",
+            f"`{self.report}` reports, tolerance `{self.tolerance:g}`.",
+        ]
+        if self.warnings:
+            lines += ["", *(f"> ⚠️ {_md(w)}" for w in self.warnings)]
+        statuses = [s for s in self.statuses if s.regression]
+        worse = [c for c in self.changes if c.regression]
+        if statuses or worse:
+            lines += ["", "**Regressions**", ""]
+            lines += [f"- {_md(s.describe())}" for s in statuses]
+            if worse:
+                if statuses:
+                    lines.append("")
+                lines += _md_table(worse)
+        better_statuses = [s for s in self.statuses if not s.regression]
+        better = [c for c in self.changes if c.direction == "better"]
+        if better_statuses or better:
+            lines += ["", "**Improvements**", ""]
+            lines += [f"- {_md(s.describe())}" for s in better_statuses]
+            if better:
+                if better_statuses:
+                    lines.append("")
+                lines += _md_table(better)
+        unchanged = sum(c.direction == "same" for c in self.changes)
+        lines += ["", f"{unchanged} metric(s) unchanged within tolerance."]
+        return "\n".join(lines)
+
     def to_dict(self) -> dict:
         return {
             "compared": self.report,
@@ -195,6 +232,21 @@ class ReportDiff:
                 for s in self.statuses
             ],
         }
+
+
+def _md(text: str) -> str:
+    """Escape text for a Markdown table cell or list item."""
+    return str(text).replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ")
+
+
+def _md_table(changes: list[Change]) -> list[str]:
+    rows = ["| metric | before | after | change |", "| --- | ---: | ---: | ---: |"]
+    for change in changes:
+        rows.append(
+            f"| {_md(change.scope)}.{_md(change.metric)} "
+            f"| {change.before:.4f} | {change.after:.4f} | {change.delta:+.4f} |"
+        )
+    return rows
 
 
 def _number(value: object) -> float | None:

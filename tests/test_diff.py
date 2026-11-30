@@ -241,6 +241,64 @@ class RubricDiffTest(unittest.TestCase):
         self.assertFalse(diff_reports(RUBRIC_REPORT, RUBRIC_REPORT).regressed)
 
 
+class MarkdownTest(unittest.TestCase):
+    def table_rows(self, text: str) -> list[str]:
+        return [line for line in text.splitlines() if line.startswith("|")]
+
+    def test_a_clean_diff(self):
+        text = diff_reports(AUDIT, AUDIT).to_markdown()
+
+        self.assertIn("### ✅ No regression", text)
+        self.assertNotIn("**Regressions**", text)
+
+    def test_regressions_lead_as_a_table(self):
+        after = changed(AUDIT, audits__injection__mean_delta=0.3)
+        text = diff_reports(AUDIT, after).to_markdown()
+
+        self.assertIn("### ❌ Judge regressed", text)
+        self.assertLess(
+            text.index("**Regressions**"), text.index("metric(s) unchanged")
+        )
+        self.assertIn("| injection.mean_delta | 0.0000 | 0.3000 | +0.3000 |", text)
+
+    def test_pair_names_do_not_break_the_table(self):
+        # Agreement pairs are named "a|b"; an unescaped pipe would add a column.
+        after = copy.deepcopy(AGREE)
+        after["pairs"][0]["kappa"] -= 0.5
+        text = diff_reports(AGREE, after).to_markdown()
+
+        for row in self.table_rows(text):
+            unescaped = row.replace("\\|", "")
+            self.assertEqual(unescaped.count("|"), 5, row)
+        self.assertIn("a\\|b.kappa", text)
+
+    def test_status_changes_and_improvements_are_listed(self):
+        before = changed(AUDIT, audits__position=None)
+        after = changed(AUDIT, audits__verbosity__flagged=True)
+        text = diff_reports(before, after).to_markdown()
+
+        self.assertIn("- verbosity: newly flagged", text)
+        self.assertIn("**Improvements**", text)
+        self.assertIn("- position: newly measured", text)
+
+    def test_warnings_are_quoted(self):
+        text = diff_reports(AUDIT, changed(AUDIT, judge="other")).to_markdown()
+
+        self.assertIn("> ⚠️ judge changed", text)
+
+    def test_cli_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp) / "a.json", Path(tmp) / "b.json"
+            a.write_text(json.dumps(AUDIT))
+            b.write_text(json.dumps(changed(AUDIT, audits__injection__mean_delta=0.3)))
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = main(["diff", str(a), str(b), "--fmt", "markdown"])
+
+        self.assertEqual(code, 1)
+        self.assertTrue(out.getvalue().startswith("### ❌ Judge regressed"))
+
+
 class RefusalTest(unittest.TestCase):
     def test_different_report_kinds_are_refused(self):
         with self.assertRaises(ValueError) as caught:

@@ -1566,6 +1566,10 @@ def build_diff_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--json", action="store_true", help="Emit the diff as JSON."
     )
+    parser.add_argument(
+        "--fmt", choices=("text", "markdown"), default="text",
+        help="text for a terminal (default), markdown for a PR comment.",
+    )
     return parser
 
 
@@ -1594,6 +1598,8 @@ def main_diff(argv: list[str]) -> int:
         print(f"juryrig: warning: {warning}", file=sys.stderr)
     if args.json:
         print(_emit_json("diff", result.to_dict()))
+    elif args.fmt == "markdown":
+        print(result.to_markdown())
     else:
         print(result.summary())
     return 1 if result.regressed else 0
