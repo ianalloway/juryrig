@@ -8,3 +8,9 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      # CodeQL refuses to run when init and analyze differ in version, and
+      # bumping them in separate PRs broke Analyze on every branch (#61).
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
