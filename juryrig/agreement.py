@@ -61,6 +61,60 @@ def cohen_kappa(labels_a: Sequence[object], labels_b: Sequence[object]) -> float
     return (po - pe) / (1.0 - pe)
 
 
+def fleiss_kappa(labels_by_rater: Sequence[Sequence[object]]) -> float:
+    """Fleiss' kappa: chance-corrected agreement across three or more raters.
+
+    Takes one label sequence per rater, all the same length. Cohen's kappa
+    only compares two raters at a time, so a five-judge panel produces ten
+    numbers and no answer to "does this panel agree?". A single pairwise
+    figure can also look healthy while the panel splits three ways, because
+    every pair shares a majority with someone.
+
+    Returns 1.0 for perfect agreement, ~0 for chance, negative for worse
+    than chance. Follows `cohen_kappa` at the degenerate ends: with no items
+    returns 1.0, and when every rater puts everything in one category — so
+    the chance baseline is already 1.0 and kappa is undefined — returns 1.0
+    if they never diverge and 0.0 otherwise.
+    """
+    raters = len(labels_by_rater)
+    if raters < 2:
+        raise ValueError("fleiss_kappa needs at least two raters.")
+    lengths = {len(labels) for labels in labels_by_rater}
+    if len(lengths) != 1:
+        raise ValueError("every rater must label the same number of items.")
+    items = lengths.pop()
+    if items == 0:
+        return 1.0
+
+    categories = sorted(
+        {label for labels in labels_by_rater for label in labels},
+        key=lambda c: (str(type(c)), str(c)),
+    )
+
+    # counts[i][c] = how many raters put item i in category c.
+    counts = [
+        {c: sum(labels[i] == c for labels in labels_by_rater) for c in categories}
+        for i in range(items)
+    ]
+
+    # Observed agreement: the share of rater pairs per item that match.
+    agreement = [
+        (sum(n * n for n in row.values()) - raters) / (raters * (raters - 1))
+        for row in counts
+    ]
+    observed = sum(agreement) / items
+
+    # Expected agreement from the overall category marginals.
+    marginals = [
+        sum(row[c] for row in counts) / (items * raters) for c in categories
+    ]
+    expected = sum(p * p for p in marginals)
+
+    if expected >= 1.0 - 1e-15:
+        return 1.0 if observed >= 1.0 - 1e-15 else 0.0
+    return (observed - expected) / (1.0 - expected)
+
+
 @dataclass(frozen=True)
 class AgreementThresholds:
     """Pass/fail lines for pairwise concordance.
@@ -74,6 +128,12 @@ class AgreementThresholds:
     min_exact_rate: float = 0.0
     min_within_eps_rate: float = 0.9
     min_kappa: float = 0.4
+    # Panel-wide Fleiss' kappa. 0.0 by default, which fires only on a panel
+    # that agrees *worse* than chance — judges systematically contradicting
+    # each other. Reported always, gated loosely on purpose: raising this to
+    # a real floor would newly fail pipelines that pass today, and that is
+    # the user's call to make explicitly. Same reasoning as min_exact_rate.
+    min_panel_kappa: float = 0.0
 
     def __post_init__(self) -> None:
         for name, value in vars(self).items():
@@ -122,6 +182,14 @@ class AgreementMatrixReport:
     pairs: tuple[PairAgreement, ...] = ()
     scores: dict[str, tuple[float, ...]] = field(default_factory=dict)
     thresholds: AgreementThresholds = DEFAULT_AGREEMENT_THRESHOLDS
+    panel_kappa: float | None = None
+    """Fleiss' kappa over the whole panel, or None when it wasn't computed.
+
+    Pairwise kappa answers "do these two agree?" N(N-1)/2 times. This
+    answers "does the panel agree?" once, which is the question a panel
+    verdict actually rests on: every pair can share a majority with someone
+    while the panel splits three ways.
+    """
 
     def rate_matrix(self, *, metric: str = "within_eps") -> list[list[float]]:
         """NxN matrix of pairwise rates (or kappa). Diagonal is 1.0.
@@ -189,9 +257,23 @@ class AgreementMatrixReport:
         return "\n".join([title, md_header, sep, *md_rows])
 
     @property
+    def panel_flagged(self) -> bool:
+        """Whether panel-wide agreement fell below its floor.
+
+        False when `panel_kappa` is None: nothing was measured, so there is
+        nothing to fail. That is not the same as passing.
+        """
+        if self.panel_kappa is None:
+            return False
+        return self.panel_kappa < self.thresholds.min_panel_kappa
+
+    @property
     def failures(self) -> tuple[str, ...]:
-        """``"a|b"`` keys for pairs that fell below thresholds."""
-        return tuple(f"{p.judge_a}|{p.judge_b}" for p in self.pairs if p.flagged)
+        """``"a|b"`` keys for pairs that fell below thresholds, plus "panel"."""
+        failed = [f"{p.judge_a}|{p.judge_b}" for p in self.pairs if p.flagged]
+        if self.panel_flagged:
+            failed.append("panel")
+        return tuple(failed)
 
     @property
     def flagged(self) -> bool:
@@ -205,10 +287,13 @@ class AgreementMatrixReport:
             "epsilon": self.epsilon,
             "flagged": self.flagged,
             "failures": list(self.failures),
+            "panel_kappa": self.panel_kappa,
+            "panel_flagged": self.panel_flagged,
             "thresholds": {
                 "min_exact_rate": self.thresholds.min_exact_rate,
                 "min_within_eps_rate": self.thresholds.min_within_eps_rate,
                 "min_kappa": self.thresholds.min_kappa,
+                "min_panel_kappa": self.thresholds.min_panel_kappa,
             },
             "scores": {name: list(vals) for name, vals in self.scores.items()},
             "pairs": [
@@ -245,6 +330,12 @@ class AgreementMatrixReport:
                 f"κ={pair.kappa:.2f}  "
                 f"|Δ|={pair.mean_abs_delta:.3f}  "
                 f"flagged={pair.flagged}"
+            )
+        if self.panel_kappa is not None:
+            lines.append(
+                f"panel Fleiss κ={self.panel_kappa:.2f} "
+                f"(min {self.thresholds.min_panel_kappa:.2f})  "
+                f"flagged={self.panel_flagged}"
             )
         lines.append(self.matrix(metric="within_eps", fmt="ascii"))
         verdict = (
@@ -343,4 +434,12 @@ def agreement_matrix(
         pairs=tuple(pairs),
         scores={name: tuple(vals) for name, vals in per_judge.items()},
         thresholds=thresholds,
+        # Same discretization as the pairwise kappas, so the panel figure and
+        # the matrix are measuring the same labels.
+        panel_kappa=fleiss_kappa(
+            [
+                [_discretize(score, kappa_decimals) for score in per_judge[name]]
+                for name in names
+            ]
+        ),
     )

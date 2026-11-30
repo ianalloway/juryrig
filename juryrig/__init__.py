@@ -12,6 +12,7 @@ from .agreement import (
     PairAgreement,
     agreement_matrix,
     cohen_kappa,
+    fleiss_kappa,
 )
 from .atlas import (
     ContrarianRate,
@@ -101,6 +102,7 @@ __all__ = [
     "disagreement_atlas",
     "disagreement_atlas_from_report",
     "expected_calibration_error",
+    "fleiss_kappa",
     "metered",
     "position_bias",
     "prompt_injection_bias",

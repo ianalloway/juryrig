@@ -126,6 +126,14 @@ report that a gap exists.
 
 ## `agree` and `atlas`
 
+`agree` also carries `panel_kappa` (Fleiss' kappa over the whole panel, or
+`null` when it wasn't computed), `panel_flagged`, and `min_panel_kappa`
+under `thresholds`. Pairwise kappa answers "do these two agree?" once per
+pair; `panel_kappa` answers "does the panel agree?" once, which is the
+question a panel verdict actually rests on. `min_panel_kappa` defaults to
+`0.0`, so it fires only on a panel that agrees worse than chance; `panel`
+then appears in `failures` alongside any pair keys.
+
 Both carry a `usage` object keyed by judge name, each with the same fields
 as `audit`'s `usage`: `calls`, `judge_calls`, `compare_calls`, `seconds`,
 `seconds_per_call` and `tokens`. Cost is reported per judge, not as one
