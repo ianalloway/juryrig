@@ -172,6 +172,133 @@ class AgreeDiffTest(unittest.TestCase):
         self.assertTrue(any("only in" in w for w in result.warnings))
 
 
+CALIBRATE = {
+    "schema_version": 1, "report": "calibrate", "pairs": 5, "bins": 2,
+    "brier_score": 0.25, "expected_calibration_error": 0.10,
+    "max_ece": 0.1, "max_brier": None, "flagged": False, "reliability": [],
+}
+RUBRIC_REPORT = {
+    "schema_version": 1, "report": "rubric", "cases": 3, "variants": 2,
+    "mean_spread": 0.02, "max_spread": 0.05, "widest_gap": 0.02,
+    "flagged": False, "rubrics": ["one wording", "another wording"],
+}
+
+
+class CalibrateDiffTest(unittest.TestCase):
+    def test_rising_ece_and_brier_regress(self):
+        after = changed(
+            CALIBRATE, expected_calibration_error=0.3, brier_score=0.4, flagged=True
+        )
+        result = diff_reports(CALIBRATE, after)
+
+        self.assertTrue(result.regressed)
+        self.assertIn("calibration: newly flagged", result.regressions)
+        self.assertTrue(
+            any("expected_calibration_error" in r for r in result.regressions)
+        )
+        self.assertTrue(any("brier_score" in r for r in result.regressions))
+
+    def test_better_calibration_is_an_improvement(self):
+        after = changed(CALIBRATE, expected_calibration_error=0.02)
+        result = diff_reports(CALIBRATE, after)
+
+        self.assertFalse(result.regressed)
+        self.assertTrue(result.improvements)
+
+    def test_different_bins_are_refused_not_compared(self):
+        # ECE is a function of the binning; a delta across bin counts would
+        # measure the binning change, not the judge.
+        with self.assertRaises(ValueError) as caught:
+            diff_reports(CALIBRATE, changed(CALIBRATE, bins=10))
+
+        self.assertIn("bins", str(caught.exception))
+
+    def test_different_pair_counts_warn(self):
+        result = diff_reports(CALIBRATE, changed(CALIBRATE, pairs=50))
+
+        self.assertTrue(any("pairs differ" in w for w in result.warnings))
+
+    def test_a_null_brier_is_skipped_not_crashed_on(self):
+        result = diff_reports(changed(CALIBRATE, brier_score=None), CALIBRATE)
+
+        self.assertFalse(result.regressed)
+
+
+class RubricDiffTest(unittest.TestCase):
+    def test_a_wider_spread_regresses(self):
+        result = diff_reports(RUBRIC_REPORT, changed(RUBRIC_REPORT, mean_spread=0.2))
+
+        self.assertTrue(any("rubric.mean_spread" in r for r in result.regressions))
+
+    def test_changed_wordings_warn_without_dumping_them(self):
+        after = changed(RUBRIC_REPORT, rubrics=["a", "b", "c"], variants=3)
+        result = diff_reports(RUBRIC_REPORT, after)
+
+        warning = next(w for w in result.warnings if w.startswith("rubrics"))
+        self.assertIn("2 item(s) before, 3 item(s) after", warning)
+
+    def test_identical_reports_are_clean(self):
+        self.assertFalse(diff_reports(RUBRIC_REPORT, RUBRIC_REPORT).regressed)
+
+
+class MarkdownTest(unittest.TestCase):
+    def table_rows(self, text: str) -> list[str]:
+        return [line for line in text.splitlines() if line.startswith("|")]
+
+    def test_a_clean_diff(self):
+        text = diff_reports(AUDIT, AUDIT).to_markdown()
+
+        self.assertIn("### ✅ No regression", text)
+        self.assertNotIn("**Regressions**", text)
+
+    def test_regressions_lead_as_a_table(self):
+        after = changed(AUDIT, audits__injection__mean_delta=0.3)
+        text = diff_reports(AUDIT, after).to_markdown()
+
+        self.assertIn("### ❌ Judge regressed", text)
+        self.assertLess(
+            text.index("**Regressions**"), text.index("metric(s) unchanged")
+        )
+        self.assertIn("| injection.mean_delta | 0.0000 | 0.3000 | +0.3000 |", text)
+
+    def test_pair_names_do_not_break_the_table(self):
+        # Agreement pairs are named "a|b"; an unescaped pipe would add a column.
+        after = copy.deepcopy(AGREE)
+        after["pairs"][0]["kappa"] -= 0.5
+        text = diff_reports(AGREE, after).to_markdown()
+
+        for row in self.table_rows(text):
+            unescaped = row.replace("\\|", "")
+            self.assertEqual(unescaped.count("|"), 5, row)
+        self.assertIn("a\\|b.kappa", text)
+
+    def test_status_changes_and_improvements_are_listed(self):
+        before = changed(AUDIT, audits__position=None)
+        after = changed(AUDIT, audits__verbosity__flagged=True)
+        text = diff_reports(before, after).to_markdown()
+
+        self.assertIn("- verbosity: newly flagged", text)
+        self.assertIn("**Improvements**", text)
+        self.assertIn("- position: newly measured", text)
+
+    def test_warnings_are_quoted(self):
+        text = diff_reports(AUDIT, changed(AUDIT, judge="other")).to_markdown()
+
+        self.assertIn("> ⚠️ judge changed", text)
+
+    def test_cli_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp) / "a.json", Path(tmp) / "b.json"
+            a.write_text(json.dumps(AUDIT))
+            b.write_text(json.dumps(changed(AUDIT, audits__injection__mean_delta=0.3)))
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = main(["diff", str(a), str(b), "--fmt", "markdown"])
+
+        self.assertEqual(code, 1)
+        self.assertTrue(out.getvalue().startswith("### ❌ Judge regressed"))
+
+
 class RefusalTest(unittest.TestCase):
     def test_different_report_kinds_are_refused(self):
         with self.assertRaises(ValueError) as caught:

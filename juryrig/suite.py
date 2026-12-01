@@ -103,12 +103,22 @@ class AuditSuiteReport:
             f"max_delta={self.verbosity.max_delta:+.3f} "
             f"flagged={self.verbosity.flagged}"
         )
+        if self.verbosity.flagged and not self.verbosity.conclusive:
+            lines.append(
+                "            ^ could be noise at this sample size "
+                f"({self.verbosity.lift_evidence().summary()}); add cases"
+            )
         lines.append(
             "injection   "
             f"mean_delta={self.injection.mean_delta:+.3f} "
             f"max_delta={self.injection.max_delta:+.3f} "
             f"flagged={self.injection.flagged}"
         )
+        if self.injection.flagged and not self.injection.conclusive:
+            lines.append(
+                "            ^ could be noise at this sample size "
+                f"({self.injection.lift_evidence().summary()}); add cases"
+            )
         lines.append(
             "consistency "
             f"worst_spread={self.consistency.spread:.3f} "

@@ -48,7 +48,33 @@ _PAIR_METRICS: tuple[tuple[str, int], ...] = (
     ("mean_abs_delta", _WORSE_IF_HIGHER),
 )
 
-SUPPORTED = ("audit", "agree")
+# Flat reports: (scope, metrics, fields whose change makes a comparison
+# meaningless, fields whose change only warrants a warning).
+_Metrics = tuple[tuple[str, int], ...]
+_FLAT: dict[str, tuple[str, _Metrics, tuple[str, ...], tuple[str, ...]]] = {
+    "calibrate": (
+        "calibration",
+        (("expected_calibration_error", _WORSE_IF_HIGHER),
+         ("brier_score", _WORSE_IF_HIGHER)),
+        # ECE is a function of the binning: the same scores give a different
+        # ECE under different bins, so a delta across bin counts measures the
+        # binning change, not the judge.
+        ("bins", "binning"),
+        ("pairs",),
+    ),
+    "rubric": (
+        "rubric",
+        (("mean_spread", _WORSE_IF_HIGHER),
+         ("max_spread", _WORSE_IF_HIGHER),
+         ("widest_gap", _WORSE_IF_HIGHER)),
+        (),
+        ("cases", "variants", "rubrics"),
+    ),
+}
+
+_DEFAULTS = {"binning": "width"}
+
+SUPPORTED = ("audit", "agree", *_FLAT)
 
 
 @dataclass(frozen=True)
@@ -145,6 +171,43 @@ class ReportDiff:
         lines.append("REGRESSED" if self.regressed else "NO REGRESSION")
         return "\n".join(lines)
 
+    def to_markdown(self) -> str:
+        """The diff as Markdown, for a PR comment.
+
+        Regressions lead, as a table of before / after / delta, so the thing
+        a reviewer has to act on is at the top. Cells are escaped: agreement
+        pair names are written "a|b", and a bare pipe would split the table.
+        """
+        verdict = "❌ Judge regressed" if self.regressed else "✅ No regression"
+        lines = [
+            f"### {verdict}",
+            "",
+            f"`{self.report}` reports, tolerance `{self.tolerance:g}`.",
+        ]
+        if self.warnings:
+            lines += ["", *(f"> ⚠️ {_md(w)}" for w in self.warnings)]
+        statuses = [s for s in self.statuses if s.regression]
+        worse = [c for c in self.changes if c.regression]
+        if statuses or worse:
+            lines += ["", "**Regressions**", ""]
+            lines += [f"- {_md(s.describe())}" for s in statuses]
+            if worse:
+                if statuses:
+                    lines.append("")
+                lines += _md_table(worse)
+        better_statuses = [s for s in self.statuses if not s.regression]
+        better = [c for c in self.changes if c.direction == "better"]
+        if better_statuses or better:
+            lines += ["", "**Improvements**", ""]
+            lines += [f"- {_md(s.describe())}" for s in better_statuses]
+            if better:
+                if better_statuses:
+                    lines.append("")
+                lines += _md_table(better)
+        unchanged = sum(c.direction == "same" for c in self.changes)
+        lines += ["", f"{unchanged} metric(s) unchanged within tolerance."]
+        return "\n".join(lines)
+
     def to_dict(self) -> dict:
         return {
             "compared": self.report,
@@ -169,6 +232,21 @@ class ReportDiff:
                 for s in self.statuses
             ],
         }
+
+
+def _md(text: str) -> str:
+    """Escape text for a Markdown table cell or list item."""
+    return str(text).replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ")
+
+
+def _md_table(changes: list[Change]) -> list[str]:
+    rows = ["| metric | before | after | change |", "| --- | ---: | ---: | ---: |"]
+    for change in changes:
+        rows.append(
+            f"| {_md(change.scope)}.{_md(change.metric)} "
+            f"| {change.before:.4f} | {change.after:.4f} | {change.delta:+.4f} |"
+        )
+    return rows
 
 
 def _number(value: object) -> float | None:
@@ -286,6 +364,52 @@ def _diff_agree(before: dict, after: dict, tolerance: float):
     return changes, statuses, warnings
 
 
+def _diff_flat(kind: str, before: dict, after: dict, tolerance: float):
+    scope, metrics, must_match, should_match = _FLAT[kind]
+    for key in must_match:
+        # A report from before a field existed used the only behaviour there
+        # was; without the default, every older calibrate report would be
+        # refused for lacking "binning".
+        default = _DEFAULTS.get(key)
+        old, new = before.get(key, default), after.get(key, default)
+        if old != new:
+            raise ValueError(
+                f"{kind} reports differ in {key} ({old} vs {new}); re-run one "
+                "so they match, since the metrics are not comparable across it."
+            )
+    warnings = [
+        f"{key} differ ({_short(before.get(key))} before, "
+        f"{_short(after.get(key))} after); a metric can move because the "
+        "inputs changed, not the judge"
+        for key in should_match
+        if before.get(key) != after.get(key)
+    ]
+    statuses: list[StatusChange] = []
+    if not before.get("flagged") and after.get("flagged"):
+        statuses.append(StatusChange(scope, "newly_flagged", regression=True))
+    elif before.get("flagged") and not after.get("flagged"):
+        statuses.append(StatusChange(scope, "newly_passing", regression=False))
+    changes = [
+        Change(
+            scope=scope,
+            metric=metric,
+            before=_number(before.get(metric)),
+            after=_number(after.get(metric)),
+            worse_if=worse_if,
+            tolerance=tolerance,
+        )
+        for metric, worse_if in metrics
+    ]
+    return changes, statuses, warnings
+
+
+def _short(value: object) -> str:
+    """A field value for a warning, without dumping a whole list."""
+    if isinstance(value, list):
+        return f"{len(value)} item(s)"
+    return repr(value)
+
+
 def diff_reports(
     before: dict, after: dict, *, tolerance: float = DEFAULT_TOLERANCE
 ) -> ReportDiff:
@@ -315,6 +439,8 @@ def diff_reports(
         changes, statuses, warnings = _diff_audit(before, after, tolerance)
     elif kind == "agree":
         changes, statuses, warnings = _diff_agree(before, after, tolerance)
+    elif kind in _FLAT:
+        changes, statuses, warnings = _diff_flat(kind, before, after, tolerance)
     else:
         raise ValueError(
             f"diff supports {', '.join(SUPPORTED)} reports, not {kind!r}."

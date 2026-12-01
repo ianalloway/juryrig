@@ -9,6 +9,7 @@ Exits non-zero when the judge / matrix is flagged, so a CI step is one line.
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import sys
 from dataclasses import asdict, fields
@@ -197,19 +198,65 @@ def load_agreement_cases(
     return raw["rubric"], pairs, _load_agreement_thresholds(raw, path)
 
 
+def _read_annotation_csv(path: Path) -> list[dict]:
+    """Rows from a CSV export, with `label` parsed as a number.
+
+    CSV has no types, so every label arrives as text. Parsing here — and
+    failing with the line number when a cell isn't a number — keeps the
+    annotator's own strict check (labels must be numbers) meaningful
+    instead of loosening it for one file format.
+    """
+    with path.open(newline="", encoding="utf-8-sig") as handle:
+        reader = csv.DictReader(handle)
+        if reader.fieldnames is None:
+            raise ValueError(f"{path} is empty; expected a header row.")
+        rows = []
+        for row in reader:
+            if "label" in row:
+                raw = (row["label"] or "").strip()
+                try:
+                    row["label"] = float(raw)
+                except ValueError:
+                    raise ValueError(
+                        f"{path} line {reader.line_num}: label {raw!r} is not a "
+                        "number."
+                    ) from None
+            rows.append(row)
+        return rows
+
+
+def _read_annotation_jsonl(path: Path) -> list:
+    rows = []
+    for number, line in enumerate(path.read_text().splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{path} line {number} is not valid JSON: {exc}") from exc
+    return rows
+
+
 def load_annotators(path: Path, scale: tuple[float, float]) -> list:
     """Read human annotations from `path` as one Annotator per labeler.
 
-    Accepts a JSON list of rows, or an object with an "annotations" list —
-    whichever shape the export already has. Each row needs `annotator`,
-    `prompt`, `response` and `label`.
+    Takes whatever shape the export already has: a `.csv` with a header row,
+    a `.jsonl` with one row per line, or JSON — a list of rows or an object
+    with an "annotations" list. Each row needs `annotator`, `prompt`,
+    `response` and `label`.
     """
     from .annotators import annotators_from_records
 
-    try:
-        raw = json.loads(path.read_text())
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"{path} is not valid JSON: {exc}") from exc
+    suffix = path.suffix.lower()
+    if suffix == ".csv":
+        raw: object = _read_annotation_csv(path)
+    elif suffix == ".jsonl":
+        raw = _read_annotation_jsonl(path)
+    else:
+        try:
+            raw = json.loads(path.read_text())
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{path} is not valid JSON: {exc}") from exc
     rows = raw.get("annotations") if isinstance(raw, dict) else raw
     if not isinstance(rows, list) or not rows:
         raise ValueError(
@@ -300,6 +347,17 @@ def report_to_dict(report: AuditSuiteReport) -> dict:
                 "confidence": evidence.interval.confidence,
                 "interval": [evidence.interval.low, evidence.interval.high],
                 "conclusive": evidence.conclusive,
+            }
+        if name in ("verbosity", "injection"):
+            lift = sub.lift_evidence()
+            entry["evidence"] = {
+                "mean": lift.mean,
+                "cases": lift.cases,
+                "stdev": lift.stdev,
+                "null": lift.null,
+                "confidence": lift.confidence,
+                "interval": None if lift.interval is None else list(lift.interval),
+                "conclusive": lift.conclusive,
             }
         audits[name] = entry
     return {
@@ -450,6 +508,47 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _add_label_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--labels",
+        type=Path,
+        default=None,
+        help="Human annotations as CSV, JSONL or JSON, one row per "
+        "annotator/prompt/response/label. Each labeler joins the panel as a "
+        "judge, so you can see whether the model sits inside the spread the "
+        "humans already show.",
+    )
+    parser.add_argument(
+        "--label-scale",
+        default="0,1",
+        help="low,high range the labels use, e.g. 1,5 for a Likert scale "
+        "(default: 0,1).",
+    )
+
+
+def _with_annotators(args, judges: list, cases: list) -> tuple[list, list]:
+    """Add the --labels annotators to a panel, restricted to shared cases.
+
+    Only the pairs every annotator labelled are kept. Comparing raters on
+    different items and calling the difference disagreement is the one
+    mistake this view exists to avoid, so no overlap is an error rather
+    than an empty report. Annotators are metered like any judge: the usage
+    table then shows the humans costing nothing next to the model's calls.
+    """
+    if getattr(args, "labels", None) is None:
+        return judges, cases
+    from .annotators import common_cases
+
+    annotators = load_annotators(args.labels, _parse_scale(args.label_scale))
+    shared = common_cases(annotators, cases)
+    if not shared:
+        raise ValueError(
+            "no case in the case file was labelled by every annotator in "
+            f"{args.labels}; nothing to compare."
+        )
+    return [*(metered(a) for a in annotators), *judges], shared
+
+
 def _build_multi_judge_parser(
     prog: str,
     description: str,
@@ -495,6 +594,7 @@ def _build_multi_judge_parser(
     )
     parser.add_argument("--json", action="store_true", help=json_help)
     parser.add_argument("--stream", action="store_true", help=_STREAM_HELP)
+    _add_label_arguments(parser)
     parser.add_argument(
         "--fmt",
         choices=("ascii", "markdown"),
@@ -511,20 +611,6 @@ def build_agree_parser() -> argparse.ArgumentParser:
         "same items. Exits 1 if any pair is flagged.",
         json_help="Emit the matrix report as JSON.",
         fmt_help="Matrix table format when not using --json (default: ascii).",
-    )
-    parser.add_argument(
-        "--labels",
-        type=Path,
-        default=None,
-        help="JSON file of human annotations (annotator/prompt/response/label). "
-        "Each labeler joins the matrix as a judge, so you can see whether "
-        "the model sits inside the spread the humans already show.",
-    )
-    parser.add_argument(
-        "--label-scale",
-        default="0,1",
-        help="low,high range the labels use, e.g. 1,5 for a Likert scale "
-        "(default: 0,1).",
     )
     return parser
 
@@ -625,23 +711,7 @@ def main_agree(argv: list[str]) -> int:
                 args.provider, seeds, names, args.model
             )
         ]
-        if args.labels is not None:
-            from .annotators import common_cases
-
-            annotators = load_annotators(args.labels, _parse_scale(args.label_scale))
-            # Only the pairs every annotator labelled. Comparing raters on
-            # different items and calling the difference disagreement would
-            # be the one mistake this view exists to avoid.
-            cases = common_cases(annotators, cases)
-            if not cases:
-                raise ValueError(
-                    "no case in the case file was labelled by every annotator "
-                    f"in {args.labels}; nothing to compare."
-                )
-            # Metered like any other judge: the usage table then shows the
-            # humans costing nothing next to the model's calls, which is the
-            # honest accounting — their labels were paid for already.
-            judges = [*(metered(a) for a in annotators), *judges]
+        judges, cases = _with_annotators(args, judges, cases)
         report = agreement_matrix(
             judges,
             cases,
@@ -707,6 +777,7 @@ def main_atlas(argv: list[str]) -> int:
                 args.provider, seeds, names, args.model
             )
         ]
+        judges, cases = _with_annotators(args, judges, cases)
         # Score once via the agreement matrix, then atlas over the same grid.
         report = agreement_matrix(
             judges,
@@ -868,6 +939,12 @@ def build_calibrate_parser() -> argparse.ArgumentParser:
         "--bins", type=int, help="Override the bin count from the file."
     )
     parser.add_argument(
+        "--binning", choices=("width", "mass"), default=None,
+        help="width: equal-width buckets over [0, 1] (default). mass: equal "
+        "numbers of scores per bucket, so a judge whose scores cluster near "
+        "the top still gets a readable table. Overrides the file's \"binning\".",
+    )
+    parser.add_argument(
         "--fmt", default="ascii", choices=("ascii", "markdown"),
         help="Reliability table format (default: ascii).",
     )
@@ -875,6 +952,18 @@ def build_calibrate_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="Emit the report as JSON."
     )
     return parser
+
+
+def _file_binning(path: Path) -> str:
+    """The optional "binning" key of a calibration file; "width" if absent."""
+    try:
+        raw = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return "width"  # the loader reports the real problem
+    binning = raw.get("binning", "width") if isinstance(raw, dict) else "width"
+    if binning not in ("width", "mass"):
+        raise ValueError(f'{path}: "binning" must be "width" or "mass".')
+    return binning
 
 
 def main_calibrate(argv: list[str]) -> int:
@@ -892,9 +981,10 @@ def main_calibrate(argv: list[str]) -> int:
         scores, labels, bins = load_labelled_scores(args.labels)
         if args.bins is not None:
             bins = args.bins
+        binning = args.binning or _file_binning(args.labels)
         brier = brier_score(scores, labels)
-        ece = expected_calibration_error(scores, labels, bins)
-        table = reliability_table(scores, labels, bins)
+        ece = expected_calibration_error(scores, labels, bins, binning)
+        table = reliability_table(scores, labels, bins, binning)
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"juryrig: {exc}", file=sys.stderr)
         return 2
@@ -914,6 +1004,7 @@ def main_calibrate(argv: list[str]) -> int:
         print(_emit_json("calibrate", {
             "pairs": len(scores),
             "bins": bins,
+            "binning": binning,
             "brier_score": brier,
             "expected_calibration_error": ece,
             "max_ece": args.max_ece,
@@ -930,7 +1021,7 @@ def main_calibrate(argv: list[str]) -> int:
             ],
         }))
     else:
-        print(f"pairs: {len(scores)}  bins: {bins}")
+        print(f"pairs: {len(scores)}  bins: {bins}  binning: {binning}")
         limit = f"  (max {args.max_brier:.4f})" if args.max_brier is not None else ""
         print(f"brier_score                {brier:.4f}{limit}")
         print(f"expected_calibration_error {ece:.4f}  (max {args.max_ece:.4f})")
@@ -1122,23 +1213,34 @@ def build_report_parser() -> argparse.ArgumentParser:
         default=5,
         help="How many most-disputed items the atlas section lists (default: 5).",
     )
+    _add_label_arguments(parser)
     return parser
 
 
-def _atlas_section(args, rubric, cases, judges_out: list) -> Section:
+def _atlas_section(args, rubric, cases, audited, judges_out: list) -> Section:
     """The panel agreement + disagreement-atlas section of the report.
 
-    Scored once through `agreement_matrix()` and atlased from that same
+    The panel is the --panel-seeds judges, or, when only --labels is given,
+    the judge under audit — so `report --labels` alone answers "does my
+    judge sit inside the spread my humans show?". Annotators join either
+    way. Scored once through `agreement_matrix()` and atlased from that same
     grid, so the two halves of the section describe identical numbers.
     """
-    seeds = _parse_seeds(args.panel_seeds)
-    names = _parse_names(args.panel_names)
-    judges = [
-        metered(judge)
-        for judge in build_agreement_judges(args.provider, seeds, names, args.model)
-    ]
-    judges_out.extend(judges)
+    if args.panel_seeds is not None:
+        seeds = _parse_seeds(args.panel_seeds)
+        names = _parse_names(args.panel_names)
+        judges = [
+            metered(judge)
+            for judge in build_agreement_judges(
+                args.provider, seeds, names, args.model
+            )
+        ]
+        judges_out.extend(judges)
+    else:
+        # Already metered, so its panel calls land in its own usage line.
+        judges = [audited]
     pairs = [(prompt, good) for prompt, good, _ in cases]
+    judges, pairs = _with_annotators(args, judges, pairs)
     matrix = agreement_matrix(
         judges, pairs, rubric, max_workers=args.workers
     )
@@ -1242,7 +1344,8 @@ def main_report(argv: list[str]) -> int:
         scores = raw.get("scores") if isinstance(raw, dict) else None
         if isinstance(scores, list) and isinstance(labels, list) and scores:
             bins = raw.get("bins", 10)
-            ece = expected_calibration_error(scores, labels, bins)
+            binning = raw.get("binning", "width")
+            ece = expected_calibration_error(scores, labels, bins, binning)
             page.sections.append(Section(
                 title="Calibration",
                 flagged=ece > 0.1,
@@ -1252,7 +1355,7 @@ def main_report(argv: list[str]) -> int:
                     f"expected_calibration_error {ece:.4f}",
                     "",
                     *format_reliability(
-                        reliability_table(scores, labels, bins)
+                        reliability_table(scores, labels, bins, binning)
                     ).splitlines(),
                 ],
             ))
@@ -1262,11 +1365,14 @@ def main_report(argv: list[str]) -> int:
             )
 
         panel: list = []
-        if args.panel_seeds is not None:
-            page.sections.append(_atlas_section(args, rubric, cases, panel))
+        if args.panel_seeds is not None or args.labels is not None:
+            page.sections.append(
+                _atlas_section(args, rubric, cases, judge, panel)
+            )
         else:
             page.omitted["Panel agreement and disagreement atlas"] = (
-                "needs two or more judges; pass --panel-seeds"
+                "needs two or more judges; pass --panel-seeds, or --labels "
+                "to compare human annotators with this judge"
             )
 
         usage = judge.usage()
@@ -1285,11 +1391,165 @@ def main_report(argv: list[str]) -> int:
     print(page.to_html() if args.fmt == "html" else page.to_markdown())
     return 1 if page.flagged else 0
 
+def build_estimate_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="juryrig estimate",
+        description="Count the judge calls a command would make on this case "
+        "file, without making any. Counts are measured by running the real "
+        "audits against an instant stub judge, so they are exact. Time and "
+        "tokens are projected only from an earlier --json report (--from).",
+    )
+    parser.add_argument("cases", type=Path, help="JSON or JSONL case file.")
+    parser.add_argument(
+        "--command", choices=("audit", "agree", "atlas", "report"),
+        default="audit", help="Which command to estimate (default: audit).",
+    )
+    parser.add_argument("--runs", type=int, default=5, help="Self-consistency repeats.")
+    parser.add_argument(
+        "--panel", type=int, default=None,
+        help="Panel size for agree/atlas (default 2), or for report's panel "
+        "section (default: none).",
+    )
+    parser.add_argument(
+        "--score-only", action="store_true",
+        help="Model a judge without compare(), so the position audit is skipped.",
+    )
+    parser.add_argument(
+        "--from", dest="source", type=Path, default=None,
+        help="An earlier --json report of this judge; its measured seconds and "
+        "tokens per call project this run's.",
+    )
+    parser.add_argument("--json", action="store_true", help="Emit JSON.")
+    return parser
+
+
+def main_estimate(argv: list[str]) -> int:
+    from .estimate import Estimate, count_calls, rates_from_report
+
+    args = build_estimate_parser().parse_args(argv)
+    if args.runs < 1:
+        print("juryrig: --runs must be at least 1", file=sys.stderr)
+        return 2
+    try:
+        raw, cases = _read_case_file(args.cases)
+        rubrics = raw.get("rubrics") if args.cases.suffix.lower() != ".jsonl" else None
+        panel = args.panel
+        if panel is None:
+            panel = 2 if args.command in ("agree", "atlas") else 0
+        judge_calls, compare_calls = count_calls(
+            args.command,
+            cases,
+            raw["rubric"],
+            runs=args.runs,
+            panel_size=panel,
+            rubrics=rubrics if isinstance(rubrics, list) else None,
+            pairwise=not args.score_only,
+        )
+        seconds_per_call = tokens_per_call = None
+        if args.source is not None:
+            seconds_per_call, tokens_per_call = rates_from_report(
+                _read_report(args.source)
+            )
+    except (OSError, ValueError) as exc:
+        print(f"juryrig: {exc}", file=sys.stderr)
+        return 2
+
+    estimate = Estimate(
+        command=args.command,
+        judge_calls=judge_calls,
+        compare_calls=compare_calls,
+        seconds_per_call=seconds_per_call,
+        tokens_per_call=tokens_per_call,
+        source=str(args.source) if args.source else None,
+    )
+    if args.json:
+        print(_emit_json("estimate", {
+            "command": estimate.command,
+            "cases": len(cases),
+            "calls": estimate.calls,
+            "judge_calls": estimate.judge_calls,
+            "compare_calls": estimate.compare_calls,
+            "seconds": estimate.seconds,
+            "tokens": estimate.tokens,
+            "rates_from": estimate.source,
+        }))
+    else:
+        print(estimate.summary())
+    return 0
+
+
+def build_validate_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="juryrig validate",
+        description="Check a case file for problems that let an audit run but "
+        "make its answer misleading: duplicate cases, too few cases to ever "
+        "be conclusive, indistinguishable good/weak pairs, duplicate rubric "
+        "wordings, bad calibration data. Exits 1 on errors (or warnings with "
+        "--strict), 2 if the file cannot be loaded at all.",
+    )
+    parser.add_argument("cases", type=Path, help="JSON or JSONL case file.")
+    parser.add_argument(
+        "--labels",
+        type=Path,
+        default=None,
+        help="Also check an annotation file's coverage of the cases.",
+    )
+    parser.add_argument(
+        "--label-scale", default="0,1", help="low,high range of the labels."
+    )
+    parser.add_argument(
+        "--strict", action="store_true", help="Exit 1 on warnings too."
+    )
+    parser.add_argument("--json", action="store_true", help="Emit findings as JSON.")
+    return parser
+
+
+def main_validate(argv: list[str]) -> int:
+    from .validate import validate_annotations, validate_case_file
+
+    args = build_validate_parser().parse_args(argv)
+    try:
+        raw, cases = _read_case_file(args.cases)
+        thresholds = _load_thresholds(raw, args.cases)
+        findings = validate_case_file(
+            raw, cases, thresholds, jsonl=args.cases.suffix.lower() == ".jsonl"
+        )
+        if args.labels is not None:
+            annotators = load_annotators(args.labels, _parse_scale(args.label_scale))
+            findings += validate_annotations(annotators, cases)
+    except (OSError, ValueError) as exc:
+        print(f"juryrig: {exc}", file=sys.stderr)
+        return 2
+
+    errors = [f for f in findings if f.severity == "error"]
+    warnings = [f for f in findings if f.severity == "warning"]
+    failed = bool(errors) or (args.strict and bool(warnings))
+    if args.json:
+        print(_emit_json("validate", {
+            "cases": len(cases),
+            "failed": failed,
+            "findings": [
+                {"severity": f.severity, "where": f.where, "message": f.message}
+                for f in findings
+            ],
+        }))
+    else:
+        print(f"{args.cases}: {len(cases)} case(s)")
+        for finding in findings:
+            print(f"  {finding.describe()}")
+        print(
+            f"{len(errors)} error(s), {len(warnings)} warning(s)"
+            + ("  FAILED" if failed else "  OK")
+        )
+    return 1 if failed else 0
+
+
 def build_diff_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="juryrig diff",
         description="Compare two saved --json reports from the same "
-        "subcommand (audit or agree). Exits 1 if the judge got worse: a "
+        "subcommand (audit, agree, calibrate or rubric). Exits 1 if the "
+        "judge got worse: a "
         "metric moved the wrong way past --tolerance, an audit newly "
         "flagged, or an audit that used to run no longer does.",
     )
@@ -1305,6 +1565,10 @@ def build_diff_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--json", action="store_true", help="Emit the diff as JSON."
+    )
+    parser.add_argument(
+        "--fmt", choices=("text", "markdown"), default="text",
+        help="text for a terminal (default), markdown for a PR comment.",
     )
     return parser
 
@@ -1334,6 +1598,8 @@ def main_diff(argv: list[str]) -> int:
         print(f"juryrig: warning: {warning}", file=sys.stderr)
     if args.json:
         print(_emit_json("diff", result.to_dict()))
+    elif args.fmt == "markdown":
+        print(result.to_markdown())
     else:
         print(result.summary())
     return 1 if result.regressed else 0
@@ -1343,6 +1609,10 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "diff":
         return main_diff(argv[1:])
+    if argv and argv[0] == "validate":
+        return main_validate(argv[1:])
+    if argv and argv[0] == "estimate":
+        return main_estimate(argv[1:])
     if argv and argv[0] == "agree":
         return main_agree(argv[1:])
     if argv and argv[0] == "atlas":

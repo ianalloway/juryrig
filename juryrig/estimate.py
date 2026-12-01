@@ -1,0 +1,159 @@
+"""Know what an audit will cost before it runs.
+
+Call counts are exact, because they are measured rather than derived: the
+real audits run against a stub judge that answers instantly and makes no
+network calls, wrapped in `metered()`. A formula written out by hand would
+silently go stale the first time an audit changed; this cannot.
+
+Time and tokens cannot be known without real calls, so they are projected
+only from a report you already paid for — the `usage` block of an earlier
+`--json` run, measured on your judge and your kind of cases. Without one,
+the estimate gives calls and says plainly that time and tokens are unknown.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .agreement import agreement_matrix
+from .audits import rubric_sensitivity
+from .judge import Judgment
+from .metering import metered
+from .suite import audit_suite
+
+COMMANDS = ("audit", "agree", "atlas", "report")
+
+
+class _StubJudge:
+    """Answers instantly and identically. Only its call count matters."""
+
+    def __init__(self, name: str = "estimate") -> None:
+        self.name = name
+
+    def judge(self, *, prompt: str, response: str, rubric: str) -> Judgment:
+        return Judgment(score=0.5)
+
+
+class _StubPairwiseJudge(_StubJudge):
+    def compare(self, *, prompt: str, a: str, b: str, rubric: str):
+        return "A"
+
+
+@dataclass(frozen=True)
+class Estimate:
+    command: str
+    judge_calls: int
+    compare_calls: int
+    seconds_per_call: float | None = None
+    tokens_per_call: float | None = None
+    source: str | None = None
+
+    @property
+    def calls(self) -> int:
+        return self.judge_calls + self.compare_calls
+
+    @property
+    def seconds(self) -> float | None:
+        if self.seconds_per_call is None:
+            return None
+        return self.seconds_per_call * self.calls
+
+    @property
+    def tokens(self) -> float | None:
+        if self.tokens_per_call is None:
+            return None
+        return self.tokens_per_call * self.calls
+
+    def summary(self) -> str:
+        lines = [
+            f"{self.command}: {self.calls} call(s) "
+            f"(judge={self.judge_calls} compare={self.compare_calls})"
+        ]
+        if self.seconds is None:
+            lines.append("time:   unknown; pass --from a previous --json report")
+        else:
+            lines.append(
+                f"time:   ~{self.seconds:.1f}s of judge work "
+                f"at {self.seconds_per_call:.3f}s/call (from {self.source}); "
+                "serial, so divide by --workers for wall time"
+            )
+        if self.tokens is None:
+            lines.append(
+                "tokens: unknown"
+                + ("; the earlier run's judge did not report tokens"
+                   if self.source else "; pass --from a previous --json report")
+            )
+        else:
+            lines.append(
+                f"tokens: ~{self.tokens:,.0f} at {self.tokens_per_call:,.0f}/call "
+                f"(from {self.source})"
+            )
+        return "\n".join(lines)
+
+
+def count_calls(
+    command: str,
+    cases: list[tuple[str, str, str]],
+    rubric: str,
+    *,
+    runs: int = 5,
+    panel_size: int = 0,
+    rubrics: list[str] | None = None,
+    pairwise: bool = True,
+) -> tuple[int, int]:
+    """(judge_calls, compare_calls) the command would make, measured."""
+    if command not in COMMANDS:
+        raise ValueError(f"command must be one of {', '.join(COMMANDS)}.")
+    stub_class = _StubPairwiseJudge if pairwise else _StubJudge
+    judge_calls = compare_calls = 0
+
+    def tally(judge) -> None:
+        nonlocal judge_calls, compare_calls
+        usage = judge.usage()
+        judge_calls += usage.judge_calls
+        compare_calls += usage.compare_calls
+
+    pairs = [(prompt, good) for prompt, good, _ in cases]
+    if command in ("agree", "atlas"):
+        if panel_size < 2:
+            raise ValueError(f"{command} needs a panel of at least two judges.")
+        panel = [metered(stub_class(f"j{i}")) for i in range(panel_size)]
+        agreement_matrix(panel, pairs, rubric)
+        for member in panel:
+            tally(member)
+        return judge_calls, compare_calls
+
+    judge = metered(stub_class())
+    audit_suite(judge, cases, rubric, runs=runs)
+    if command == "report":
+        if rubrics and len(rubrics) >= 2:
+            rubric_sensitivity(judge, pairs, rubrics)
+        if panel_size >= 2:
+            panel = [metered(stub_class(f"j{i}")) for i in range(panel_size)]
+            agreement_matrix(panel, pairs, rubric)
+            for member in panel:
+                tally(member)
+    tally(judge)
+    return judge_calls, compare_calls
+
+
+def rates_from_report(report: dict) -> tuple[float | None, float | None]:
+    """Seconds and tokens per call from an earlier report's `usage` block.
+
+    Pools every judge in a per-judge usage block (agree / atlas), weighting
+    by calls. Tokens come back None when any judge in it reported `null`:
+    a partial total would understate the bill, and understating is the one
+    direction a cost estimate must not err in.
+    """
+    usage = report.get("usage")
+    if not isinstance(usage, dict) or not usage:
+        raise ValueError("that report has no usage block; produce it with --json.")
+    entries = [usage] if "calls" in usage else list(usage.values())
+    calls = sum(int(e.get("calls") or 0) for e in entries)
+    if calls == 0:
+        raise ValueError("that report recorded no calls, so it has no rate.")
+    seconds = sum(float(e.get("seconds") or 0.0) for e in entries)
+    if any(e.get("tokens") is None for e in entries):
+        tokens_per_call = None
+    else:
+        tokens_per_call = sum(e["tokens"]["total_tokens"] for e in entries) / calls
+    return seconds / calls, tokens_per_call

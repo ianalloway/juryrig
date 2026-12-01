@@ -352,6 +352,21 @@ The wrapper only grows a `compare()` when the judge it wraps has one — a
 wrapper that always had one would make a score-only judge look pairwise and
 quietly undo the skipped-audit reporting below.
 
+### Before you run it
+
+```bash
+juryrig estimate cases.json                          # exact call count
+juryrig estimate cases.json --command report --panel 3
+juryrig estimate cases.json --from last-run.json     # + time and tokens
+```
+
+Call counts are exact: the real audits run against an instant stub judge
+and the calls are counted, so the number cannot drift from what the audits
+do. Time and tokens need real calls, so they are projected only from the
+`usage` block of an earlier `--json` report of your judge; without one they
+say "unknown". If any judge in that report didn't report tokens, the token
+projection stays unknown rather than understating the bill.
+
 ## Don't pay twice: caching
 
 Auditing re-asks a judge about overlapping inputs, and running `audit`,
@@ -392,6 +407,12 @@ position    flip_rate=0% first_slot_wins=100% ties=0 flagged=True
 signal rather than wait for significance. Flagged but inconclusive means
 "add cases", not "ignore".
 
+The verbosity and injection audits get the same treatment:
+`report.verbosity.lift_evidence()` is a Student-t interval around the mean
+lift, from the per-case `deltas` the report now keeps. One case lifting by
+0.3 and fifty cases each lifting by 0.3 print the same `mean_delta`; only
+the second is evidence of a bias.
+
 ## Did the judge get worse?
 
 Passing every threshold before and after an upgrade doesn't mean nothing
@@ -402,13 +423,17 @@ juryrig cases.json --json > before.json
 # ...upgrade the judge model or change its prompt...
 juryrig cases.json --json > after.json
 juryrig diff before.json after.json   # exits 1 on a regression
+juryrig diff before.json after.json --fmt markdown > comment.md
 ```
 
 A regression is a metric moving the wrong way past `--tolerance` (default
 0.02), an audit that newly flags, or an audit that **newly did not run**. A
 judge that lost `compare()` would otherwise look improved, by no longer
-being measured for position bias at all. `agree` reports diff too, on
-falling kappa. Reports of different kinds or schema versions are refused.
+being measured for position bias at all. `agree`, `calibrate` and `rubric`
+reports diff too: on falling kappa, rising ECE or Brier, and widening
+rubric spread. Reports of different kinds or schema versions are refused,
+and so are calibration reports with different `bins`, since ECE depends
+on the binning.
 
 ## Do your humans agree with your judge?
 
@@ -424,12 +449,18 @@ cases = common_cases(humans)                           # pairs all labelled
 report = agreement_matrix([*humans, my_judge], cases, rubric)
 ```
 
-Or from the shell, with a JSON list of `annotator`/`prompt`/`response`/
-`label` rows:
+Or from the shell. `--labels` takes the export as it comes: a CSV with an
+`annotator,prompt,response,label` header (Excel's byte-order mark is
+fine), JSONL with one row per line, or JSON:
 
 ```bash
-juryrig agree cases.json --labels labels.json --label-scale 1,5
+juryrig agree cases.json --labels labels.csv --label-scale 1,5
+juryrig atlas cases.json --labels labels.csv --label-scale 1,5
+juryrig report cases.json --labels labels.csv --label-scale 1,5
 ```
+
+`report --labels` with no `--panel-seeds` puts the humans next to the judge
+under audit, which is the comparison you usually want.
 
 The question is not whether the model matches the humans perfectly, since
 they don't match each other either. It is whether the model sits inside the
@@ -464,6 +495,24 @@ bound to your own loop at construction will fail on this one.
 `"progress"` record per finished case, then a final `"report"` record with
 exactly what `--json` would print. A consumer that only wants the result
 can read the last line.
+
+## Check the case file first
+
+```bash
+juryrig validate cases.json                    # exits 1 on errors
+juryrig validate cases.json --strict           # warnings fail too
+juryrig validate cases.json --labels labels.csv
+```
+
+The loader already rejects files that cannot run. `validate` finds files
+that run and still mislead: duplicate cases (each copy counts as
+independent evidence, so intervals come out too narrow), identical good and
+weak responses, duplicate rubric wordings, calibration data the calibrate
+audit would reject, keys `juryrig report` silently ignores in a JSONL file,
+and annotation files that barely overlap the cases. It also says when a
+file is too small to ever be conclusive, computed from your thresholds —
+with the defaults, a judge right at the position-bias line needs 12
+distinct cases before its flag can be told apart from chance.
 
 ## A skipped audit is not a pass
 
@@ -685,6 +734,26 @@ per-bucket `gap` column (`mean_score - accuracy`), which is where a
 miscalibrated judge actually shows itself — a single ECE number tells you
 *that* it is off, not *where*.
 
+
+Judges cluster their scores, often everything in 0.8–1.0, and equal-width
+bins then put nearly all the data in one row, averaging away exactly the
+overconfidence the table exists to show. `--binning mass` (or
+`reliability_table(..., binning="mass")`) gives each row the same number of
+scores instead:
+
+```
+$ juryrig calibrate labels.json --bins 5 --binning mass
+   bucket  n  mean score  accuracy     gap
+0.80-0.82  2       0.810     0.000  +0.810
+0.84-0.86  2       0.850     0.000  +0.850
+0.88-0.92  3       0.900     0.667  +0.233
+0.94-0.96  2       0.950     1.000  -0.050
+0.98-0.99  3       0.987     1.000  -0.013
+```
+
+The same twelve scores under the default binning are one row: 0.91 against
+58% accuracy. ECE depends on the binning, so `juryrig diff` refuses to
+compare calibration reports that used different binnings.
 ## Pairwise agreement matrix
 
 Before you pool judges into a panel, check whether they actually agree on the

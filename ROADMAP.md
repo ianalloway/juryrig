@@ -1,6 +1,6 @@
 # juryrig roadmap
 
-_Last updated 2026-11-30. This is a plan, not a promise. Items move when evidence says they should._
+_Last updated 2026-11-30 (second round)._ This is a plan, not a promise. Items move when evidence says they should._
 
 ## Where things stand
 
@@ -60,13 +60,31 @@ or unhelpful answer rather than a missing feature:
 - **`juryrig diff`** — fails CI when a judge got worse between two saved
   reports, including when an audit silently stopped running.
 
+- **`juryrig validate`** — catches case files that run but mislead, such
+  as duplicates that make intervals too narrow.
+- **`juryrig estimate`** — exact call counts before a paid run.
+- **Equal-mass calibration bins** — a readable reliability table for judges
+  whose scores cluster.
+
+### Done from the previous candidates list
+
+- ~~Evidence intervals for the verbosity and injection audits~~ **done**
+  (Student-t, `lift_evidence()`).
+- ~~A `--labels` option for `report`~~ **done**, plus `atlas --labels` and
+  CSV/JSONL annotation files.
+- ~~`diff` for `atlas` and `calibrate` reports~~ `calibrate` and `rubric`
+  **done**. `atlas` is deliberately not diffed: it ranks items rather than
+  scoring the judge, so there is no single "worse" to gate on — diff the
+  `agree` report from the same panel instead.
+
 ### Next candidates
 
-- Evidence intervals for the verbosity and injection audits, which report
-  mean deltas with no sense of how much they would move on another sample.
-- A `--labels` option for `report`, so human annotators appear in the panel
-  section without a separate `agree` run.
-- `diff` for `atlas` and `calibrate` reports.
+- An evidence interval for self-consistency, whose spread over five runs
+  is itself a noisy estimate.
+- `estimate --price` to turn projected tokens into money, from a per-token
+  price the user supplies (juryrig will not ship a price list that goes
+  stale).
+- A version bump and release: everything above is unreleased.
 
 ### Explicitly out of scope
 

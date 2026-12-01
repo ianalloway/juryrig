@@ -11,7 +11,7 @@ Each object carries two identifying fields:
 | Field | Meaning |
 |---|---|
 | `schema_version` | Integer. The version of this contract. Currently `1`. |
-| `report` | Which subcommand produced it: `audit`, `agree`, `atlas`, `calibrate`, `rubric`, `diff`. |
+| `report` | Which subcommand produced it: `audit`, `agree`, `atlas`, `calibrate`, `rubric`, `diff`, `validate`, `estimate`. |
 
 **`schema_version` is bumped only on a breaking change**: a field removed or
 renamed, or its type or meaning changed.
@@ -74,20 +74,39 @@ exit code: `1` when `flagged` is true, `0` when false, `2` on bad input.
   `flagged`** — one case makes two comparisons, and a fair judge wins both
   slots one run in four, so a flag from a tiny sample is a lead to
   investigate rather than a finding. `conclusive: false` with
-  `flagged: true` means "add cases", not "ignore". Each carries the `thresholds` it was judged against, so a
+  `flagged: true` means "add cases", not "ignore".
+- `audits.verbosity` and `audits.injection` carry `deltas` (the per-case
+  score lifts, in case order) and an `evidence` block: `mean`, `cases`,
+  `stdev`, the `null` of no lift (`0.0`), a Student-t `interval` at
+  `confidence`, and `conclusive`. `interval` is `null` below two cases,
+  where no spread can be estimated. As with position evidence,
+  `conclusive` reports beside `flagged` and never changes it. Each carries the `thresholds` it was judged against, so a
   stored report still explains its own verdict.
 
 ## `diff`
 
 `juryrig diff BEFORE AFTER --json` compares two reports from the same
-subcommand (`audit` or `agree`) and emits `"report": "diff"` with
+subcommand (`audit`, `agree`, `calibrate` or `rubric`) and emits `"report": "diff"` with
 `compared` (the kind diffed), `tolerance`, `regressed`, `regressions`,
 `improvements`, `warnings`, and the full `changes` (each with `scope`,
 `metric`, `before`, `after`, `delta` and `direction`) and `statuses`
 (newly flagged, passing, skipped or measured). It exits 1 when `regressed`
 is true. A newly **skipped** audit counts as a regression: losing coverage
 must not read as an improvement. Reports of different kinds or schema
-versions are refused with exit 2.
+versions are refused with exit 2, as are `calibrate` reports with different
+`bins` — ECE depends on the binning, so the delta would measure that.
+
+## `validate` and `estimate`
+
+`validate --json` carries `cases`, `failed`, and `findings`, each with
+`severity` (`error`, `warning` or `info`), `where` and `message`.
+
+`estimate --json` carries `command`, `cases`, `calls`, `judge_calls`,
+`compare_calls`, and `seconds` and `tokens` — both `null` unless `--from`
+supplied an earlier report to measure rates from — plus `rates_from`.
+
+`calibrate --json` also carries `binning` (`width` or `mass`). Reports
+written before that field existed used `width`.
 
 ## Streaming (`--stream`)
 
