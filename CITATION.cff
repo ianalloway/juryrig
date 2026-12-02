@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use JuryRig in your research, please cite the software."
+type: software
+title: "JuryRig"
+authors:
+  - family-names: Alloway
+    given-names: Ian
+version: "0.3.2"
+date-released: 2026-11-15
+repository-code: "https://github.com/ianalloway/juryrig"
+url: "https://github.com/ianalloway/juryrig/releases/tag/v0.3.2"
+license: MIT

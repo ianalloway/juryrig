@@ -34,3 +34,6 @@ python -m unittest discover -s tests -v
 ```
 
 Ensure all tests pass before making a pull request.
+
+When publishing a release, update the version, release date and release URL in
+[`CITATION.cff`](CITATION.cff) so researchers can cite the published version.
