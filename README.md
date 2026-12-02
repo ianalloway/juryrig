@@ -875,6 +875,12 @@ PyPI 0.3.1 (atlas included).
 - **Deterministic fixtures** — mock scores use seeded inputs, so audits can be tested without network calls or API keys.
 - **Typed** — ships a PEP 561 `py.typed` marker, so the hints reach your type checker.
 
+## Citing JuryRig
+
+Use **Cite this repository** on GitHub to copy an APA or BibTeX citation.
+The [citation file](CITATION.cff) identifies the software release.
+If you used a development snapshot, include its commit in your methods.
+
 ## License
 
 MIT
