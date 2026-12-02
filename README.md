@@ -33,8 +33,9 @@ the thing under test:
 - **Regression diffs** — compare two saved reports and fail CI when a judge got worse after a model upgrade or prompt change.
 - **Evidence, cost and scale** — confidence intervals that say when a flag is small-sample noise, call/time/token accounting, a cache that won't fake consistency, JSONL streaming, and async judges.
 
-Run the whole battery with `audit_suite()`, or from the command line with
-`juryrig cases.json`.
+Run the whole battery with `audit_suite()`, or [run your first CLI audit](#install)
+on three example cases. This README covers both the PyPI release and the
+development checkout.
 
 ### What a result looks like
 
@@ -66,17 +67,27 @@ The two judges' panel scores on the same response agree to within 0.015 (agreeme
 python -m pip install "juryrig==0.3.2"
 ```
 
-Or run `pip install juryrig` for the latest on PyPI. **0.3.2** adds
+To run a first audit, download the [three example cases from v0.3.2](https://raw.githubusercontent.com/ianalloway/juryrig/v0.3.2/examples/cases.json)
+and run the built-in mock judge:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ianalloway/juryrig/v0.3.2/examples/cases.json -o juryrig-cases.json
+python -m juryrig juryrig-cases.json
+```
+
+The last line should read `PASSED all audits`. The mock judge runs locally
+without credentials. Edit a prompt or response in the downloaded JSON to try
+your own case.
+
+To install the latest PyPI release, use `pip install juryrig`. **0.3.2** adds
 provider pairwise comparisons, verdict stability, and the `juryrig calibrate`
 command. It also tightens score validation and refuses HTTP redirects on
 provider judge calls. See the [0.3.2 changelog](CHANGELOG.md#032---2026-11-05).
 
-| Capability | PyPI 0.3.2 |
+| Command | Install to use it |
 |---|---|
-| Audits, panels, calibration, provider adapters | Available |
-| `agreement_matrix()` / `juryrig agree` | Available |
-| `disagreement_atlas()` / `juryrig atlas` | Available |
-| `HttpJudge` OpenAI-key scoping | Available |
+| Audit a case file, `agree`, `atlas`, `calibrate` | PyPI 0.3.2 or development checkout |
+| `report`, `diff`, `rubric`, `estimate`, `validate`, or the `--labels` and `--stream` options | [Development checkout](#development-checkout) |
 
 ### Development checkout
 
@@ -586,9 +597,14 @@ see [`examples/cases.json`](examples/cases.json) in the source checkout:
 
 ```bash
 juryrig cases.json                                # audit the built-in MockJudge
-juryrig cases.json --stream                       # JSONL progress, then report
 juryrig agree cases.json --seeds 0,1,2            # pairwise concordance matrix
 juryrig agree cases.json --seeds 0,1,2 --json     # export the score grid
+```
+
+These additional examples use the [development checkout](#development-checkout):
+
+```bash
+juryrig cases.json --stream                       # JSONL progress, then report
 juryrig agree cases.json --labels labels.json     # humans join the matrix
 juryrig report cases.json --panel-seeds 0,1,2     # one page, panel included
 juryrig diff before.json after.json               # did the judge get worse?
@@ -598,8 +614,9 @@ To audit a live provider instead, set its API key and run
 `juryrig cases.json --provider anthropic --json` (makes billable API calls).
 
 The case file is `{"rubric": ..., "cases": [{"prompt", "good", "weak"}, ...]}`.
-For line-delimited data, save the rubric on the first nonblank line of a
-`.jsonl` file and put one case on each following line. The header also accepts
+The development checkout also accepts line-delimited data. Save the rubric
+on the first nonblank line of a `.jsonl` file and put one case on each
+following line. The header also accepts
 `thresholds` and `agreement_thresholds`. All three commands accept this format.
 
 ```jsonl
