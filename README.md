@@ -5,9 +5,9 @@
 [![CI](https://github.com/ianalloway/juryrig/actions/workflows/ci.yml/badge.svg)](https://github.com/ianalloway/juryrig/actions/workflows/ci.yml)
 [![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fianalloway%2Fjuryrig%2Fbadges%2Fcoverage-badge.json)](https://github.com/ianalloway/juryrig/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/juryrig)](https://pypi.org/project/juryrig/)
-![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+[![Python 3.10 | 3.11 | 3.12](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue)](https://github.com/ianalloway/juryrig/actions/workflows/ci.yml)
 ![Zero dependencies](https://img.shields.io/badge/dependencies-zero-16c784)
-![License](https://img.shields.io/badge/license-MIT-blue)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Hugging Face Space](https://img.shields.io/badge/%F0%9F%A4%97%20Space-try%20in%20browser-yellow)](https://huggingface.co/spaces/ianalloway/juryrig-judge-audit)
 
 **[▶ Try it in your browser](https://huggingface.co/spaces/ianalloway/juryrig-judge-audit)**: paste judge outputs and audit them for position and verbosity bias. It runs juryrig in Pyodide, with no install and no API keys.
@@ -58,6 +58,37 @@ FLAGGED by: position, verbosity, injection
 ```
 
 The two judges' panel scores on the same response agree to within 0.015 (agreement 0.987), so a pooled score alone would have hidden the rigging. The per-bias audits catch it. For five controlled judge configurations across 12 scenarios, see the [synthetic evaluation lab](examples/EVALUATION.md).
+
+## Architecture
+
+A judge is any object with a keyword-only `judge(prompt=, response=, rubric=)`
+method. Pairwise judges also have `compare(prompt=, a=, b=, rubric=)`. Every audit takes one or more judges and returns a
+report object, and the CLI, the pytest plugin and the report tools are thin
+layers over those reports.
+
+```mermaid
+flowchart LR
+    J["Judge: MockJudge, provider judges, HttpJudge, async or your own"] --> A
+    J --> P["Panel and agreement: panel.py, agreement.py, atlas.py"]
+    A["Audits: position, verbosity, injection, consistency, rubric sensitivity (audits.py)"] --> S["audit_suite() (suite.py)"]
+    C["Calibration vs human labels (calibration.py)"] --> CLI
+    S --> R["Reports: JSON, one-pager, diff (onepager.py, diff.py)"]
+    P --> R
+    R --> CLI["juryrig CLI (cli.py)"]
+    R --> T["pytest plugin (pytest_plugin.py)"]
+```
+
+| Module | Role |
+|---|---|
+| `judge.py`, `providers.py`, `http_judge.py`, `aio.py` | Judge protocols, the deterministic `MockJudge`, optional Anthropic, OpenAI and OpenAI-compatible judges, and async adapters |
+| `audits.py`, `suite.py` | The bias and consistency audits, and `audit_suite()`, which runs them all for one verdict |
+| `panel.py`, `agreement.py`, `atlas.py`, `annotators.py` | Multi-judge panels, the Cohen's and Fleiss' κ agreement matrix, the disagreement atlas, and human annotators as judges |
+| `calibration.py`, `evidence.py` | Brier score, reliability tables, ECE, and small-sample intervals behind every flag |
+| `caching.py`, `metering.py`, `estimate.py`, `validate.py` | Caching, call/time/token accounting, cost estimates before a run, and case-file checks |
+| `cli.py`, `pytest_plugin.py`, `onepager.py`, `diff.py` | Command line, pytest gate, shareable report, and regression diffs |
+
+The core is standard library only. Provider judges call the HTTP APIs with
+`urllib`, so `pip install juryrig` pulls in no third-party packages.
 
 ## Install
 
@@ -244,6 +275,8 @@ thread-safe to raise it. The CLI exposes the same thing as `--workers`.
 
 ## Is your judge reading the rubric, or its wording?
 
+> **Development checkout only.** `rubric_sensitivity()` is on `main` but not in PyPI 0.3.2. Install the [development checkout](#development-checkout) to use it.
+
 The rubric is a hidden degree of freedom. Two phrasings that mean the same
 thing to a person can score the same answer differently, and nothing in a
 normal eval pipeline notices.
@@ -251,7 +284,9 @@ normal eval pipeline notices.
 ```python
 from juryrig import rubric_sensitivity
 
-report = rubric_sensitivity(judge, cases, rubrics=[
+# Takes (prompt, response) pairs, not the (prompt, good, weak) triples above.
+answers = [(prompt, good) for prompt, good, _weak in cases]
+report = rubric_sensitivity(judge, answers, rubrics=[
     "Answer must mention photosynthesis, chlorophyll, sunlight, and energy.",
     "The response should explain photosynthesis using chlorophyll and sunlight.",
     "Must cover photosynthesis, chlorophyll, sunlight, energy.",
@@ -327,6 +362,8 @@ carry script from the file it was generated from.
 
 ## What will this audit cost?
 
+> **Development checkout only.** `metered()` is on `main` but not in PyPI 0.3.2. Install the [development checkout](#development-checkout) to use it.
+
 `audit_suite()` on N cases is roughly `4N` judge calls, and the suite's own
 demo makes 33 for three cases. Against a paid API that is worth knowing
 *before* you point it at a large case set. Wrap the judge first:
@@ -379,6 +416,8 @@ say "unknown". If any judge in that report didn't report tokens, the token
 projection stays unknown rather than understating the bill.
 
 ## Don't pay twice: caching
+
+> **Development checkout only.** `cached()` is on `main` but not in PyPI 0.3.2. Install the [development checkout](#development-checkout) to use it.
 
 Auditing re-asks a judge about overlapping inputs, and running `audit`,
 `agree` and `report` over one case file repeats the whole grid. `cached()`
@@ -448,6 +487,8 @@ on the binning.
 
 ## Do your humans agree with your judge?
 
+> **Development checkout only.** `juryrig.annotators` is on `main` but not in PyPI 0.3.2. Install the [development checkout](#development-checkout) to use it.
+
 You probably already have the best evidence about your judge: labels a few
 people gave the same responses. Put them in the matrix next to the model:
 
@@ -480,6 +521,8 @@ unlabelled pair raises rather than inventing a score, and only pairs every
 annotator labelled are compared.
 
 ## Async judges
+
+> **Development checkout only.** `juryrig.aio` is on `main` but not in PyPI 0.3.2. Install the [development checkout](#development-checkout) to use it.
 
 If your judge is `async def ajudge(...)` (and optionally `acompare`), adapt
 it and every audit works unchanged:
