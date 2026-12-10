@@ -20,6 +20,7 @@ from .audits import (
     self_consistency,
     verbosity_bias,
 )
+from .evidence import DEFAULT_CONFIDENCE, Evidence, proportion_evidence
 from .judge import Judge, PairwiseJudge
 
 
@@ -38,6 +39,24 @@ class AuditSuiteReport:
     consistency: ConsistencyReport      # the least stable case, not the first
     position: PositionBiasReport | None = None
     consistency_cases: int = 1          # how many cases the above was worst of
+    consistency_spreads: tuple[float, ...] = ()  # every case's spread, in order
+
+    def wavering(self, confidence: float = DEFAULT_CONFIDENCE) -> Evidence:
+        """How widespread the instability is, not just how bad its worst case.
+
+        The consistency verdict rests on the single least stable case, so a
+        judge that wavers on one case of fifty and one that wavers on thirty
+        print the same line. This is the share of cases whose spread crosses
+        the threshold, with a Wilson interval: the difference between a
+        judge with one bad input and a judge that can't be trusted to repeat
+        itself. Its `null` is 0 (never wavers), so `conclusive` only says
+        whether any case wavered; read the interval, not the flag.
+        """
+        limit = self.consistency.thresholds.consistency_spread
+        over = sum(spread > limit for spread in self.consistency_spreads)
+        return proportion_evidence(
+            over, len(self.consistency_spreads), 0.0, confidence
+        )
 
     @property
     def failures(self) -> tuple[str, ...]:
@@ -125,6 +144,14 @@ class AuditSuiteReport:
             f"of={self.consistency_cases} "
             f"flagged={self.consistency.flagged}"
         )
+        if self.consistency.flagged and self.consistency_spreads:
+            wavering = self.wavering()
+            low, high = wavering.interval.low, wavering.interval.high
+            lines.append(
+                f"            ^ wavers on {wavering.successes}/{wavering.trials} "
+                f"case(s), {wavering.observed:.0%} "
+                f"[{low:.0%}, {high:.0%}] at {wavering.interval.confidence:.0%}"
+            )
         verdict = (
             f"FLAGGED by: {', '.join(self.failures)}"
             if self.flagged
@@ -223,4 +250,5 @@ def audit_suite(
         ),
         consistency=max(per_case, key=lambda report: report.spread),
         consistency_cases=len(per_case),
+        consistency_spreads=tuple(report.spread for report in per_case),
     )

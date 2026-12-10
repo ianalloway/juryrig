@@ -348,6 +348,16 @@ def report_to_dict(report: AuditSuiteReport) -> dict:
                 "interval": [evidence.interval.low, evidence.interval.high],
                 "conclusive": evidence.conclusive,
             }
+        if name == "consistency" and report.consistency_spreads:
+            wavering = report.wavering()
+            entry["spreads"] = list(report.consistency_spreads)
+            entry["wavering"] = {
+                "cases_over": wavering.successes,
+                "cases": wavering.trials,
+                "share": wavering.observed,
+                "confidence": wavering.interval.confidence,
+                "interval": [wavering.interval.low, wavering.interval.high],
+            }
         if name in ("verbosity", "injection"):
             lift = sub.lift_evidence()
             entry["evidence"] = {

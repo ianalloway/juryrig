@@ -463,6 +463,11 @@ lift, from the per-case `deltas` the report now keeps. One case lifting by
 0.3 and fifty cases each lifting by 0.3 print the same `mean_delta`; only
 the second is evidence of a bias.
 
+Consistency gets the same: its verdict rests on the single least stable
+case, so `report.wavering()` adds how many cases crossed the threshold,
+with an interval. Wavering on one case of fifty and on thirty of fifty are
+different judges.
+
 ## Did the judge get worse?
 
 Passing every threshold before and after an upgrade doesn't mean nothing
