@@ -63,6 +63,7 @@ from .metering import (
     metered,
 )
 from .panel import Panel, PanelReport, PanelVerdict
+from .stability import CaseStability, StabilityReport, case_stability
 from .suite import AuditSuiteReport, audit_suite
 
 __version__ = "0.3.2"
@@ -74,6 +75,7 @@ __all__ = [
     "CacheStats",
     "CachedJudge",
     "CachedPairwiseJudge",
+    "CaseStability",
     "ConsistencyReport",
     "ContrarianRate",
     "DEFAULT_AGREEMENT_THRESHOLDS",
@@ -99,6 +101,7 @@ __all__ = [
     "ReportDiff",
     "RubricSensitivityReport",
     "SplitCluster",
+    "StabilityReport",
     "Thresholds",
     "TokenCounting",
     "TokenTally",
@@ -110,6 +113,7 @@ __all__ = [
     "audit_suite",
     "brier_score",
     "cached",
+    "case_stability",
     "cohen_kappa",
     "diff_reports",
     "disagreement_atlas",

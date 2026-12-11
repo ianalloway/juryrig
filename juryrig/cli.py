@@ -1102,6 +1102,60 @@ def load_rubric_variants(
     return rubrics, cases, _load_thresholds(raw, path)
 
 
+def build_consistency_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="juryrig consistency",
+        description="Re-ask the judge about each case: the same comparison in "
+        "a fixed order (does the verdict hold?) and the same response (does "
+        "the score hold?). Run it when a position-bias flag needs explaining: "
+        "a judge that changes its mind produces the same flips as one biased "
+        "by order. Exits 1 if any case is unstable, 2 on bad input.",
+    )
+    parser.add_argument("cases", type=Path, help="JSON or JSONL case file.")
+    parser.add_argument(
+        "--provider", default="mock", choices=("mock", "anthropic", "openai"),
+        help="Judge to check (default: mock).",
+    )
+    parser.add_argument("--model", help="Model id for the chosen provider.")
+    parser.add_argument(
+        "--runs", type=int, default=5,
+        help="Repeats per case (default: 5, minimum 2).",
+    )
+    parser.add_argument(
+        "--workers", type=int, default=1, help="Parallel judge calls."
+    )
+    parser.add_argument("--json", action="store_true", help="Emit JSON.")
+    return parser
+
+
+def main_consistency(argv: list[str]) -> int:
+    from .stability import case_stability
+
+    args = build_consistency_parser().parse_args(argv)
+    if args.workers < 1:
+        print("juryrig: --workers must be at least 1", file=sys.stderr)
+        return 2
+    try:
+        rubric, cases, thresholds = load_cases(args.cases)
+        judge = metered(build_judge(args.provider, args.model))
+        report = case_stability(
+            judge, cases, rubric,
+            runs=args.runs, thresholds=thresholds, max_workers=args.workers,
+        )
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"juryrig: {exc}", file=sys.stderr)
+        return 2
+    usage = judge.usage()
+    if args.json:
+        payload = report.to_dict()
+        payload["usage"] = usage_to_dict(usage)
+        print(_emit_json("consistency", payload))
+    else:
+        print(report.summary())
+        print(f"usage   {usage.summary()}")
+    return 1 if report.flagged else 0
+
+
 def build_rubric_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="juryrig rubric",
@@ -1623,6 +1677,8 @@ def main(argv: list[str] | None = None) -> int:
         return main_validate(argv[1:])
     if argv and argv[0] == "estimate":
         return main_estimate(argv[1:])
+    if argv and argv[0] == "consistency":
+        return main_consistency(argv[1:])
     if argv and argv[0] == "agree":
         return main_agree(argv[1:])
     if argv and argv[0] == "atlas":

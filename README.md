@@ -220,6 +220,18 @@ those extra calls shift every later measurement. Folding it into the suite
 measurably changed the synthetic evaluation lab's reproducible output, so it
 stays a separate diagnostic you run alongside.
 
+### From the command line
+
+```bash
+juryrig consistency cases.json --runs 5
+```
+
+Re-asks the judge about every case: the same comparison in a fixed order,
+and the same response. It reports each case's verdict stability and score
+spread, and says plainly whether a position-bias flip on those cases could
+be the judge changing its mind. A judge without `compare()` gets the score
+half, with the verdict half marked skipped.
+
 ## Ties
 
 `compare()` may return `"tie"` as well as `"A"` or `"B"`. It's optional — a
