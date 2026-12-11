@@ -516,6 +516,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--stream", action="store_true", help=_STREAM_HELP)
     parser.add_argument(
+        "--cases-csv", type=Path, default=None, metavar="PATH",
+        help="Also write one row per case (flipped?, each lift, spread) to "
+        "PATH as CSV, for triage in a spreadsheet.",
+    )
+    parser.add_argument(
         "--explain", type=int, nargs="?", const=3, default=None, metavar="N",
         help="After the summary, list the N cases (default 3) behind each "
         "flagged audit: flipped cases, largest lifts, widest spreads.",
@@ -654,6 +659,17 @@ def build_atlas_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def write_case_csv(path: Path, report, cases) -> None:
+    """Write the per-case table, with text cells made spreadsheet-safe."""
+    from .suite import CASE_COLUMNS, case_rows, spreadsheet_safe
+
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=CASE_COLUMNS)
+        writer.writeheader()
+        for row in case_rows(report, cases):
+            writer.writerow({key: spreadsheet_safe(val) for key, val in row.items()})
+
+
 def main_audit(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
     if args.runs < 1:
@@ -690,6 +706,12 @@ def main_audit(argv: list[str]) -> int:
         return 2
 
     warn_skipped(report)
+    if args.cases_csv is not None:
+        try:
+            write_case_csv(args.cases_csv, report, cases)
+        except OSError as exc:
+            print(f"juryrig: could not write {args.cases_csv}: {exc}", file=sys.stderr)
+            return 2
     usage = judge.usage()
     if args.stream:
         payload = report_to_dict(report)

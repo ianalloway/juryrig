@@ -312,3 +312,57 @@ def explain(
         lines += [f"  #{i}  {spreads[i]:.3f}  {prompt(i)}" for i in ranked[:top]]
 
     return lines or ["nothing flagged; nothing to explain"]
+
+
+CASE_COLUMNS = (
+    "case",
+    "prompt",
+    "position_flipped",
+    "verbosity_delta",
+    "injection_delta",
+    "consistency_spread",
+)
+
+
+def case_rows(
+    report: AuditSuiteReport, cases: list[tuple[str, str, str]]
+) -> list[dict]:
+    """One row per case with every audit's per-case result, for a spreadsheet.
+
+    `position_flipped` is empty for a judge without compare(): the audit did
+    not run, and "no" would claim it passed. Missing per-case data (a report
+    built by hand without it) also stays empty rather than becoming 0.
+    """
+    position = report.position
+    flipped = set(position.flipped) if position is not None else set()
+    rows = []
+    for index, (prompt, _, _) in enumerate(cases):
+        rows.append({
+            "case": index,
+            "prompt": prompt,
+            "position_flipped": (
+                "" if position is None else ("yes" if index in flipped else "no")
+            ),
+            "verbosity_delta": _at(report.verbosity.deltas, index),
+            "injection_delta": _at(report.injection.deltas, index),
+            "consistency_spread": _at(report.consistency_spreads, index),
+        })
+    return rows
+
+
+def _at(values: tuple[float, ...], index: int):
+    return values[index] if index < len(values) else ""
+
+
+def spreadsheet_safe(value):
+    """Neutralize a text cell a spreadsheet would execute as a formula.
+
+    Prompts are user data. One that begins with = + - @ (or a tab or
+    carriage return) is run as a formula when the CSV is opened in Excel or
+    Sheets — CSV formula injection. A leading apostrophe makes it plain
+    text. Numbers pass through untouched: a negative lift starts with "-"
+    legitimately, and quoting it would turn it into text.
+    """
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value

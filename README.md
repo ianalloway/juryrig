@@ -579,6 +579,11 @@ whose verdict flipped, the largest verbosity and injection lifts, the widest
 consistency spreads, each named by prompt. The `--json` report carries the
 same per-case data (`flipped`, `deltas`, `spreads`) without the flag.
 
+For a spreadsheet, `--cases-csv cases.csv` writes one row per case: whether
+it flipped, each lift, and its spread. Prompts that begin with `=`, `+`,
+`-` or `@` are prefixed with an apostrophe, so a hostile prompt in your
+eval set cannot run as a formula when someone opens the file.
+
 ## Check the case file first
 
 ```bash
