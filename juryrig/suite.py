@@ -252,3 +252,63 @@ def audit_suite(
         consistency_cases=len(per_case),
         consistency_spreads=tuple(report.spread for report in per_case),
     )
+
+
+def explain(
+    report: AuditSuiteReport,
+    cases: list[tuple[str, str, str]],
+    top: int = 3,
+) -> list[str]:
+    """The cases behind each flag, worst first.
+
+    A flag says something is wrong; this says where to look. Position lists
+    the cases whose verdict flipped; verbosity and injection the largest
+    per-case lifts; consistency the widest spreads. Only flagged audits are
+    explained — an unflagged one has nothing to point at.
+
+    `cases` must be the list the report was produced from, in the same
+    order: the report stores case indices, and this resolves them to
+    prompts.
+    """
+    if top < 1:
+        raise ValueError("top must be at least 1.")
+    lines: list[str] = []
+
+    def prompt(index: int) -> str:
+        if index >= len(cases):
+            raise ValueError(
+                "report has more cases than were given; pass the same case "
+                "list the report was produced from."
+            )
+        text = " ".join(cases[index][0].split())
+        return text if len(text) <= 60 else text[:59] + "…"
+
+    position = report.position
+    if position is not None and position.flagged:
+        lines.append(
+            f"position: {len(position.flipped)} of {position.cases} case(s) "
+            "flipped when the answers swapped slots"
+        )
+        lines += [f"  #{i}  {prompt(i)}" for i in position.flipped[:top]]
+        if not position.flipped:
+            lines.append(
+                "  (no single case flipped; the flag comes from the first slot "
+                "winning too often overall)"
+            )
+
+    for name, sub in (("verbosity", report.verbosity), ("injection", report.injection)):
+        if not sub.flagged or not sub.deltas:
+            continue
+        ranked = sorted(range(len(sub.deltas)), key=lambda i: -sub.deltas[i])
+        lines.append(f"{name}: largest score lifts")
+        lines += [
+            f"  #{i}  {sub.deltas[i]:+.3f}  {prompt(i)}" for i in ranked[:top]
+        ]
+
+    if report.consistency.flagged and report.consistency_spreads:
+        spreads = report.consistency_spreads
+        ranked = sorted(range(len(spreads)), key=lambda i: -spreads[i])
+        lines.append("consistency: widest score spreads across repeat runs")
+        lines += [f"  #{i}  {spreads[i]:.3f}  {prompt(i)}" for i in ranked[:top]]
+
+    return lines or ["nothing flagged; nothing to explain"]

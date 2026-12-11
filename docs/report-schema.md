@@ -81,6 +81,8 @@ exit code: `1` when `flagged` is true, `0` when false, `2` on bad input.
   `confidence`, and `conclusive`. `interval` is `null` below two cases,
   where no spread can be estimated. As with position evidence,
   `conclusive` reports beside `flagged` and never changes it.
+- `audits.position.flipped` lists the indices of the cases whose verdict
+  flipped when the answers swapped slots, in case order.
 - `audits.consistency` carries `spreads` (every case's score spread, in
   case order) and `wavering`: `cases_over` the threshold out of `cases`,
   their `share`, and a Wilson `interval` at `confidence`. The consistency

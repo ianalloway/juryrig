@@ -567,6 +567,18 @@ bound to your own loop at construction will fail on this one.
 exactly what `--json` would print. A consumer that only wants the result
 can read the last line.
 
+## Which cases caused the flag?
+
+```bash
+juryrig cases.json --explain      # top 3 per flagged audit
+juryrig cases.json --explain 10
+```
+
+After the summary, each flagged audit lists the cases behind it: the cases
+whose verdict flipped, the largest verbosity and injection lifts, the widest
+consistency spreads, each named by prompt. The `--json` report carries the
+same per-case data (`flipped`, `deltas`, `spreads`) without the flag.
+
 ## Check the case file first
 
 ```bash

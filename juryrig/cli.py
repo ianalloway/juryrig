@@ -515,6 +515,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="Emit the report as JSON."
     )
     parser.add_argument("--stream", action="store_true", help=_STREAM_HELP)
+    parser.add_argument(
+        "--explain", type=int, nargs="?", const=3, default=None, metavar="N",
+        help="After the summary, list the N cases (default 3) behind each "
+        "flagged audit: flipped cases, largest lifts, widest spreads.",
+    )
     return parser
 
 
@@ -657,6 +662,9 @@ def main_audit(argv: list[str]) -> int:
     if args.workers < 1:
         print("juryrig: --workers must be at least 1", file=sys.stderr)
         return 2
+    if args.explain is not None and args.explain < 1:
+        print("juryrig: --explain must be at least 1", file=sys.stderr)
+        return 2
     try:
         rubric, cases, thresholds = load_cases(args.cases)
         judge = metered(build_judge(args.provider, args.model))
@@ -700,6 +708,11 @@ def main_audit(argv: list[str]) -> int:
     else:
         print(report.summary())
         print(f"usage      {usage.summary()}")
+        if args.explain is not None:
+            from .suite import explain
+
+            print()
+            print("\n".join(explain(report, cases, args.explain)))
     return 1 if report.flagged else 0
 
 
