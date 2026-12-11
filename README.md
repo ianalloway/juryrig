@@ -493,6 +493,11 @@ juryrig diff before.json after.json   # exits 1 on a regression
 juryrig diff before.json after.json --fmt markdown > comment.md
 ```
 
+Where both reports kept per-case lifts, a verbosity or injection change
+also gets a Welch interval and is marked "beyond noise" or "could be
+noise". It still counts as a regression either way; "could be noise" means
+add cases before believing it.
+
 A regression is a metric moving the wrong way past `--tolerance` (default
 0.02), an audit that newly flags, or an audit that **newly did not run**. A
 judge that lost `compare()` would otherwise look improved, by no longer

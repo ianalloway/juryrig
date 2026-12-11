@@ -256,3 +256,38 @@ def mean_evidence(
     stdev = math.sqrt(sum((v - mean) ** 2 for v in data) / (n - 1))
     half = t_critical(n - 1, confidence) * stdev / math.sqrt(n)
     return MeanEvidence(mean, n, stdev, confidence, (mean - half, mean + half), null)
+
+
+def welch_interval(
+    before, after, confidence: float = DEFAULT_CONFIDENCE
+) -> tuple[float, float] | None:
+    """Interval for mean(after) - mean(before), Welch's unequal-variance t.
+
+    Unpaired on purpose: two saved reports don't record which prompts their
+    cases were, so nothing confirms the samples line up case for case, and
+    pairing mismatched cases would be wrong. Welch is valid either way, just
+    less sharp than a paired test when the cases do match.
+
+    The Welch-Satterthwaite degrees of freedom are fractional; they are
+    rounded down, which widens the interval slightly — the conservative
+    direction. None when either side has fewer than two values.
+    """
+    a = [float(v) for v in before]
+    b = [float(v) for v in after]
+    if len(a) < 2 or len(b) < 2:
+        return None
+    if any(not math.isfinite(v) for v in a + b):
+        raise ValueError("values must be finite.")
+    mean_a, mean_b = sum(a) / len(a), sum(b) / len(b)
+    var_a = sum((v - mean_a) ** 2 for v in a) / (len(a) - 1)
+    var_b = sum((v - mean_b) ** 2 for v in b) / (len(b) - 1)
+    term_a, term_b = var_a / len(a), var_b / len(b)
+    diff = mean_b - mean_a
+    se = math.sqrt(term_a + term_b)
+    if se == 0.0:
+        return (diff, diff)
+    df = (term_a + term_b) ** 2 / (
+        term_a**2 / (len(a) - 1) + term_b**2 / (len(b) - 1)
+    )
+    half = t_critical(max(1, math.floor(df)), confidence) * se
+    return (diff - half, diff + half)

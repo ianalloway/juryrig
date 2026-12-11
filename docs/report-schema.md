@@ -97,7 +97,10 @@ subcommand (`audit`, `agree`, `calibrate` or `rubric`) and emits `"report": "dif
 `compared` (the kind diffed), `tolerance`, `regressed`, `regressions`,
 `improvements`, `warnings`, and the full `changes` (each with `scope`,
 `metric`, `before`, `after`, `delta` and `direction`) and `statuses`
-(newly flagged, passing, skipped or measured). It exits 1 when `regressed`
+(newly flagged, passing, skipped or measured). For `mean_delta` of the
+verbosity and injection audits, where both reports kept per-case `deltas`,
+each change also carries a Welch `interval` for the change and
+`significant`; both are `null` elsewhere. It exits 1 when `regressed`
 is true. A newly **skipped** audit counts as a regression: losing coverage
 must not read as an improvement. Reports of different kinds or schema
 versions are refused with exit 2, as are `calibrate` reports with different
