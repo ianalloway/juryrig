@@ -427,6 +427,19 @@ do. Time and tokens need real calls, so they are projected only from the
 say "unknown". If any judge in that report didn't report tokens, the token
 projection stays unknown rather than understating the bill.
 
+### Stay under the rate limit
+
+```bash
+juryrig cases.json --provider anthropic --workers 8 --rate 50
+```
+
+`--rate` starts at most that many judge calls per minute, shared by every
+judge in the run (a panel on one key shares one budget). Calls are spaced
+evenly but can overlap, so workers still hide a slow API's latency. In
+Python, `rate_limited(metered(judge), RateLimiter(per_minute=50))` —
+wrapped outside `metered()`, so waiting for a slot is not counted as time
+inside the judge.
+
 ## Don't pay twice: caching
 
 > **Development checkout only.** `cached()` is on `main` but not in PyPI 0.3.2. Install the [development checkout](#development-checkout) to use it.

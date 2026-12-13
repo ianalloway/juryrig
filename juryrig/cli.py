@@ -478,6 +478,37 @@ def _parse_names(raw: str | None) -> list[str] | None:
     return names
 
 
+def _add_rate_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--rate", type=float, default=None, metavar="PER_MINUTE",
+        help="Start at most this many judge calls per minute, shared by every "
+        "judge in the run. Stays under an API's rate limit instead of "
+        "collecting 429s and retrying.",
+    )
+
+
+def _limiter(args):
+    """One RateLimiter per run, so a panel on one API key shares the budget."""
+    if getattr(args, "rate", None) is None:
+        return None
+    if getattr(args, "_rate_limiter", None) is None:
+        from .ratelimit import RateLimiter
+
+        args._rate_limiter = RateLimiter(args.rate)
+    return args._rate_limiter
+
+
+def _limit(judge, args):
+    """Rate-limit `judge` if --rate was given. Wrap metered judges, so the
+    wait for a slot is not counted as time inside the judge."""
+    limiter = _limiter(args)
+    if limiter is None:
+        return judge
+    from .ratelimit import rate_limited
+
+    return rate_limited(judge, limiter)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="juryrig",
@@ -525,6 +556,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="After the summary, list the N cases (default 3) behind each "
         "flagged audit: flipped cases, largest lifts, widest spreads.",
     )
+    _add_rate_argument(parser)
     return parser
 
 
@@ -621,6 +653,7 @@ def _build_multi_judge_parser(
         default="ascii",
         help=fmt_help,
     )
+    _add_rate_argument(parser)
     return parser
 
 
@@ -683,7 +716,7 @@ def main_audit(argv: list[str]) -> int:
         return 2
     try:
         rubric, cases, thresholds = load_cases(args.cases)
-        judge = metered(build_judge(args.provider, args.model))
+        judge = _limit(metered(build_judge(args.provider, args.model)), args)
         report = audit_suite(
             judge,
             cases,
@@ -751,7 +784,7 @@ def main_agree(argv: list[str]) -> int:
         names = _parse_names(args.names)
         rubric, cases, thresholds = load_agreement_cases(args.cases)
         judges = [
-            metered(judge)
+            _limit(metered(judge), args)
             for judge in build_agreement_judges(
                 args.provider, seeds, names, args.model
             )
@@ -817,7 +850,7 @@ def main_atlas(argv: list[str]) -> int:
         names = _parse_names(args.names)
         rubric, cases, thresholds = load_agreement_cases(args.cases)
         judges = [
-            metered(judge)
+            _limit(metered(judge), args)
             for judge in build_agreement_judges(
                 args.provider, seeds, names, args.model
             )
@@ -1160,6 +1193,7 @@ def build_consistency_parser() -> argparse.ArgumentParser:
         "--workers", type=int, default=1, help="Parallel judge calls."
     )
     parser.add_argument("--json", action="store_true", help="Emit JSON.")
+    _add_rate_argument(parser)
     return parser
 
 
@@ -1172,7 +1206,7 @@ def main_consistency(argv: list[str]) -> int:
         return 2
     try:
         rubric, cases, thresholds = load_cases(args.cases)
-        judge = metered(build_judge(args.provider, args.model))
+        judge = _limit(metered(build_judge(args.provider, args.model)), args)
         report = case_stability(
             judge, cases, rubric,
             runs=args.runs, thresholds=thresholds, max_workers=args.workers,
@@ -1313,6 +1347,7 @@ def build_report_parser() -> argparse.ArgumentParser:
         help="How many most-disputed items the atlas section lists (default: 5).",
     )
     _add_label_arguments(parser)
+    _add_rate_argument(parser)
     return parser
 
 
@@ -1329,7 +1364,7 @@ def _atlas_section(args, rubric, cases, audited, judges_out: list) -> Section:
         seeds = _parse_seeds(args.panel_seeds)
         names = _parse_names(args.panel_names)
         judges = [
-            metered(judge)
+            _limit(metered(judge), args)
             for judge in build_agreement_judges(
                 args.provider, seeds, names, args.model
             )
@@ -1396,7 +1431,7 @@ def main_report(argv: list[str]) -> int:
             loaded = json.loads(args.cases.read_text())
             if isinstance(loaded, dict):
                 raw = loaded
-        judge = metered(build_judge(args.provider, args.model))
+        judge = _limit(metered(build_judge(args.provider, args.model)), args)
         page = OnePager(judge=judge.name)
 
         suite = audit_suite(
