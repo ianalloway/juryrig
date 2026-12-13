@@ -140,6 +140,33 @@ class WrapperTest(unittest.TestCase):
         wrapped.judge(prompt="p", response="r", rubric=RUBRIC)
         self.assertEqual(wrapped.usage().tokens.total_tokens, 4)
 
+    def test_metered_outside_the_limiter_still_counts_tokens(self):
+        # Regression: forwarding token_usage through __getattr__ hid it from
+        # protocol checks on Python 3.12+, which use getattr_static, so
+        # metered() around the limiter reported tokens as unknown.
+        class Counting:
+            name = "c"
+
+            def __init__(self):
+                self.tally = TokenTally()
+
+            def token_usage(self):
+                return self.tally.usage()
+
+            def judge(self, *, prompt, response, rubric):
+                self.tally.add(5, 2)
+                return Judgment(score=0.5)
+
+        judge = metered(rate_limited(Counting(), RateLimiter(6000)))
+        judge.judge(prompt="p", response="r", rubric=RUBRIC)
+
+        self.assertEqual(judge.usage().tokens.total_tokens, 7)
+
+    def test_a_judge_without_tokens_does_not_grow_token_usage(self):
+        self.assertNotIsInstance(
+            rate_limited(MockJudge(), RateLimiter(60)), TokenCounting
+        )
+
     def test_waiting_is_not_counted_as_time_inside_the_judge(self):
         # Wrapped outside metered(), the wait for a slot stays out of the
         # per-call seconds that `juryrig estimate --from` projects from.

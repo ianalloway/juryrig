@@ -113,13 +113,40 @@ class RateLimitedPairwiseJudge(RateLimitedJudge):
         return self._judge.compare(prompt=prompt, a=a, b=b, rubric=rubric)
 
 
+class _TokenForwarding:
+    """An explicit `token_usage()`, for wrapping a judge that counts tokens.
+
+    `__getattr__` forwarding is not enough here. From Python 3.12,
+    `isinstance()` against a runtime-checkable protocol looks attributes up
+    with `inspect.getattr_static`, which deliberately skips `__getattr__` —
+    so a forwarded `token_usage` is invisible to `TokenCounting`, and
+    `metered()` around this wrapper would report tokens as unknown.
+    """
+
+    def token_usage(self):  # type: ignore[no-untyped-def]
+        return self._judge.token_usage()  # type: ignore[attr-defined]
+
+
 def rate_limited(judge: Judge, limiter: RateLimiter) -> RateLimitedJudge:
     """Wrap `judge` so every call waits for a slot from `limiter`.
 
     Grows `compare()` only when the judge has one: `audit_suite()` decides
     whether to run the position audit by looking for it, so a wrapper that
-    always had one would report a position result never measured.
+    always had one would report a position result never measured. Grows an
+    explicit `token_usage()` only when the judge has one, for the same
+    reason and because protocol checks cannot see forwarded attributes.
     """
-    if isinstance(judge, PairwiseJudge):
-        return RateLimitedPairwiseJudge(judge, limiter)
-    return RateLimitedJudge(judge, limiter)
+    base: type[RateLimitedJudge] = (
+        RateLimitedPairwiseJudge
+        if isinstance(judge, PairwiseJudge)
+        else RateLimitedJudge
+    )
+    if callable(getattr(judge, "token_usage", None)):
+        base = _COUNTING[base]
+    return base(judge, limiter)
+
+
+_COUNTING: dict[type, type] = {
+    cls: type(f"TokenCounting{cls.__name__}", (_TokenForwarding, cls), {})
+    for cls in (RateLimitedJudge, RateLimitedPairwiseJudge)
+}
