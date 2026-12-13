@@ -191,3 +191,91 @@ def common_cases(
     # Order by the first annotator's insertion order, so the result is stable
     # rather than set-ordered.
     return [case for case in annotators[0].labelled if case in shared]
+
+
+@dataclass(frozen=True)
+class HumanCalibration:
+    """A judge's scores against pass/fail labels from human annotators."""
+
+    items: tuple[tuple[str, str], ...]
+    scores: tuple[float, ...]
+    labels: tuple[int, ...]
+    split: tuple[tuple[str, str], ...]  # items the annotators tied on
+    annotators: int
+
+    @property
+    def used(self) -> int:
+        return len(self.items)
+
+
+def consensus_labels(
+    annotators: Sequence[Annotator], pass_at: float
+) -> tuple[list[tuple[str, str]], list[int], list[tuple[str, str]]]:
+    """Majority pass/fail per item, from every annotator who labelled it.
+
+    `pass_at` is on the annotators' own scale (4 on a 1-5 scale), so a
+    threshold reads the way the rubric was written. An item whose
+    annotators split evenly has no majority; it is returned in `split` and
+    left out, because inventing a label by coin flip would put noise into
+    exactly the number being measured.
+    """
+    if not annotators:
+        raise ValueError("consensus_labels needs at least one annotator.")
+    scales = {(a.scale.low, a.scale.high) for a in annotators}
+    if len(scales) != 1:
+        raise ValueError("annotators must share one label scale.")
+    threshold = annotators[0].scale.normalize(pass_at)
+    order: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for annotator in annotators:
+        for item in annotator.labelled:
+            if item not in seen:
+                seen.add(item)
+                order.append(item)
+    items, labels, split = [], [], []
+    for item in order:
+        votes = [
+            a.judge(prompt=item[0], response=item[1], rubric="").score >= threshold
+            for a in annotators
+            if a.covers(*item)
+        ]
+        passes = sum(votes)
+        if passes * 2 == len(votes):
+            split.append(item)
+            continue
+        items.append(item)
+        labels.append(1 if passes * 2 > len(votes) else 0)
+    return items, labels, split
+
+
+def calibrate_against_humans(
+    judge,
+    annotators: Sequence[Annotator],
+    rubric: str,
+    pass_at: float,
+    *,
+    max_workers: int = 1,
+) -> HumanCalibration:
+    """Score every item the humans labelled, beside their majority verdict."""
+    from .audits import _map
+
+    items, labels, split = consensus_labels(annotators, pass_at)
+    if not items:
+        raise ValueError(
+            "no item has a majority verdict from the annotators, so there is "
+            "nothing to calibrate against."
+        )
+    scores = _map(
+        lambda item: judge.judge(
+            prompt=item[0], response=item[1], rubric=rubric
+        ).score,
+        items,
+        max_workers,
+    )
+    return HumanCalibration(
+        items=tuple(items),
+        scores=tuple(scores),
+        labels=tuple(labels),
+        split=tuple(split),
+        annotators=len(annotators),
+    )

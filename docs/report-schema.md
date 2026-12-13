@@ -11,7 +11,7 @@ Each object carries two identifying fields:
 | Field | Meaning |
 |---|---|
 | `schema_version` | Integer. The version of this contract. Currently `1`. |
-| `report` | Which subcommand produced it: `audit`, `agree`, `atlas`, `calibrate`, `rubric`, `diff`, `validate`, `estimate`. |
+| `report` | Which subcommand produced it: `audit`, `agree`, `atlas`, `calibrate`, `rubric`, `diff`, `validate`, `estimate`, `consistency`, `calibrate-judge`. |
 
 **`schema_version` is bumped only on a breaking change**: a field removed or
 renamed, or its type or meaning changed.
@@ -119,6 +119,13 @@ prices were given and that report counted prompt and completion tokens).
 
 `calibrate --json` also carries `binning` (`width` or `mass`). Reports
 written before that field existed used `width`.
+
+## `calibrate-judge`
+
+Carries `judge`, `annotators`, `items` (rated responses with a majority
+verdict), `split_items` (left out: the annotators tied), `pass_at`, `bins`,
+`binning`, `brier_score`, `expected_calibration_error`, `max_ece`,
+`flagged`, `reliability` (as in `calibrate`) and `usage`.
 
 ## Streaming (`--stream`)
 

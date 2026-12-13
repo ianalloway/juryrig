@@ -554,6 +554,18 @@ juryrig report cases.json --labels labels.csv --label-scale 1,5
 `report --labels` with no `--panel-seeds` puts the humans next to the judge
 under audit, which is the comparison you usually want.
 
+To calibrate a judge against those labels directly, with no scores
+computed in advance:
+
+```bash
+juryrig calibrate-judge labels.csv --rubric "..." --pass-at 4 --label-scale 1,5
+```
+
+It runs the judge on every rated response and reports ECE, Brier and a
+reliability table against the annotators' majority pass/fail verdict.
+`--pass-at` is on the labels' own scale. Items the annotators split evenly
+on are left out and counted, rather than given a coin-flip label.
+
 The question is not whether the model matches the humans perfectly, since
 they don't match each other either. It is whether the model sits inside the
 spread they already show. Off-scale labels raise rather than clamp, an

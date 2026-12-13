@@ -987,6 +987,116 @@ def format_reliability(table, fmt: str = "ascii") -> str:
                      + [line(r) for r in rows])
 
 
+def build_calibrate_judge_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="juryrig calibrate-judge",
+        description="Run the judge on every response your annotators rated, "
+        "and measure its calibration against their majority pass/fail "
+        "verdict. Exits 1 if ECE exceeds --max-ece, 2 on bad input.",
+    )
+    parser.add_argument(
+        "labels", type=Path,
+        help="Human annotations as CSV, JSONL or JSON "
+        "(annotator, prompt, response, label).",
+    )
+    parser.add_argument(
+        "--rubric", required=True, help="The rubric the judge scores against."
+    )
+    parser.add_argument(
+        "--pass-at", type=float, required=True,
+        help="A label at or above this passes, on the labels' own scale "
+        "(e.g. 4 on a 1-5 scale).",
+    )
+    parser.add_argument(
+        "--label-scale", default="0,1", help="low,high range of the labels."
+    )
+    parser.add_argument(
+        "--provider", default="mock", choices=("mock", "anthropic", "openai"),
+        help="Judge to calibrate (default: mock).",
+    )
+    parser.add_argument("--model", help="Model id for the chosen provider.")
+    parser.add_argument("--bins", type=int, default=10, help="Calibration bins.")
+    parser.add_argument(
+        "--binning", choices=("width", "mass"), default="width",
+        help="Equal-width or equal-mass bins (default: width).",
+    )
+    parser.add_argument(
+        "--max-ece", type=float, default=0.1, help="Flag above this ECE."
+    )
+    parser.add_argument("--workers", type=int, default=1, help="Parallel calls.")
+    _add_rate_argument(parser)
+    parser.add_argument("--json", action="store_true", help="Emit JSON.")
+    return parser
+
+
+def main_calibrate_judge(argv: list[str]) -> int:
+    from .annotators import calibrate_against_humans
+
+    args = build_calibrate_judge_parser().parse_args(argv)
+    if args.workers < 1:
+        print("juryrig: --workers must be at least 1", file=sys.stderr)
+        return 2
+    if not (math.isfinite(args.max_ece) and args.max_ece >= 0):
+        print("juryrig: --max-ece must be finite and non-negative", file=sys.stderr)
+        return 2
+    try:
+        annotators = load_annotators(args.labels, _parse_scale(args.label_scale))
+        judge = _limit(metered(build_judge(args.provider, args.model)), args)
+        result = calibrate_against_humans(
+            judge, annotators, args.rubric, args.pass_at,
+            max_workers=args.workers,
+        )
+        scores, labels = list(result.scores), list(result.labels)
+        brier = brier_score(scores, labels)
+        ece = expected_calibration_error(scores, labels, args.bins, args.binning)
+        table = reliability_table(scores, labels, args.bins, args.binning)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"juryrig: {exc}", file=sys.stderr)
+        return 2
+
+    flagged = ece > args.max_ece
+    usage = judge.usage()
+    if args.json:
+        print(_emit_json("calibrate-judge", {
+            "judge": judge.name,
+            "annotators": result.annotators,
+            "items": result.used,
+            "split_items": len(result.split),
+            "pass_at": args.pass_at,
+            "bins": args.bins,
+            "binning": args.binning,
+            "brier_score": brier,
+            "expected_calibration_error": ece,
+            "max_ece": args.max_ece,
+            "flagged": flagged,
+            "reliability": [
+                {"lower": b.lower, "upper": b.upper, "count": b.count,
+                 "mean_score": b.mean_score, "accuracy": b.accuracy,
+                 "gap": b.mean_score - b.accuracy}
+                for b in table
+            ],
+            "usage": usage_to_dict(usage),
+        }))
+    else:
+        print(
+            f"judge: {judge.name}  against {result.annotators} annotator(s)  "
+            f"items: {result.used}  pass at: {args.pass_at:g}"
+        )
+        if result.split:
+            print(
+                f"left out {len(result.split)} item(s) the annotators split "
+                "evenly on; there is no majority label to calibrate against"
+            )
+        print(f"brier_score                {brier:.4f}")
+        print(f"expected_calibration_error {ece:.4f}  (max {args.max_ece:.4f})")
+        print()
+        print(format_reliability(table))
+        print()
+        print(f"usage   {usage.summary()}")
+        print("FLAGGED: judge is miscalibrated" if flagged else "PASSED")
+    return 1 if flagged else 0
+
+
 def build_calibrate_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="juryrig calibrate",
@@ -1781,6 +1891,8 @@ def main(argv: list[str] | None = None) -> int:
         return main_estimate(argv[1:])
     if argv and argv[0] == "consistency":
         return main_consistency(argv[1:])
+    if argv and argv[0] == "calibrate-judge":
+        return main_calibrate_judge(argv[1:])
     if argv and argv[0] == "agree":
         return main_agree(argv[1:])
     if argv and argv[0] == "atlas":
