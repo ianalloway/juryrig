@@ -17,7 +17,17 @@ Each object carries two identifying fields:
 renamed, or its type or meaning changed.
 
 **Adding a field is not a breaking change**, so consumers must ignore keys
-they do not recognise. Pin behaviour on `schema_version`, not on the exact
+they do not recognise.
+
+The guaranteed keys for every report kind are listed in code, in
+`juryrig.schema.REQUIRED`, and a test runs every command against them, so a
+removal cannot ship under the same `schema_version`. Consumers can check a
+report the same way:
+
+```python
+from juryrig.schema import missing_keys
+problems = missing_keys(report)   # [] when every guaranteed key is present
+``` Pin behaviour on `schema_version`, not on the exact
 set of keys.
 
 Only the CLI's `--json` output is covered. Python objects such as

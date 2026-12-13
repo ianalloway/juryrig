@@ -86,13 +86,11 @@ def _load_agreement_thresholds(raw: dict, path: Path) -> AgreementThresholds:
     return AgreementThresholds(**overrides)
 
 
-SCHEMA_VERSION = 1
-"""Version of the CLI's `--json` output contract.
-
-Bumped only on a breaking change: a field removed or renamed, or its type or
-meaning changed. Adding a field is not breaking, so consumers should ignore
-keys they do not know. `docs/report-schema.md` has the policy and the shapes.
-"""
+# The version of the `--json` contract lives with the contract itself, in
+# juryrig.schema, so the number and the guaranteed keys cannot drift apart.
+# Bumped only on a breaking change: a field removed or renamed, or its type
+# or meaning changed. `docs/report-schema.md` has the policy and the shapes.
+from .schema import SCHEMA_VERSION  # noqa: E402
 
 
 def _emit_json(report: str, payload: dict) -> str:
