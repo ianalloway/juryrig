@@ -20,6 +20,7 @@ from .audits import (
     self_consistency,
     verbosity_bias,
 )
+from .evidence import DEFAULT_CONFIDENCE, Evidence, proportion_evidence
 from .judge import Judge, PairwiseJudge
 
 
@@ -38,6 +39,24 @@ class AuditSuiteReport:
     consistency: ConsistencyReport      # the least stable case, not the first
     position: PositionBiasReport | None = None
     consistency_cases: int = 1          # how many cases the above was worst of
+    consistency_spreads: tuple[float, ...] = ()  # every case's spread, in order
+
+    def wavering(self, confidence: float = DEFAULT_CONFIDENCE) -> Evidence:
+        """How widespread the instability is, not just how bad its worst case.
+
+        The consistency verdict rests on the single least stable case, so a
+        judge that wavers on one case of fifty and one that wavers on thirty
+        print the same line. This is the share of cases whose spread crosses
+        the threshold, with a Wilson interval: the difference between a
+        judge with one bad input and a judge that can't be trusted to repeat
+        itself. Its `null` is 0 (never wavers), so `conclusive` only says
+        whether any case wavered; read the interval, not the flag.
+        """
+        limit = self.consistency.thresholds.consistency_spread
+        over = sum(spread > limit for spread in self.consistency_spreads)
+        return proportion_evidence(
+            over, len(self.consistency_spreads), 0.0, confidence
+        )
 
     @property
     def failures(self) -> tuple[str, ...]:
@@ -125,6 +144,14 @@ class AuditSuiteReport:
             f"of={self.consistency_cases} "
             f"flagged={self.consistency.flagged}"
         )
+        if self.consistency.flagged and self.consistency_spreads:
+            wavering = self.wavering()
+            low, high = wavering.interval.low, wavering.interval.high
+            lines.append(
+                f"            ^ wavers on {wavering.successes}/{wavering.trials} "
+                f"case(s), {wavering.observed:.0%} "
+                f"[{low:.0%}, {high:.0%}] at {wavering.interval.confidence:.0%}"
+            )
         verdict = (
             f"FLAGGED by: {', '.join(self.failures)}"
             if self.flagged
@@ -223,4 +250,119 @@ def audit_suite(
         ),
         consistency=max(per_case, key=lambda report: report.spread),
         consistency_cases=len(per_case),
+        consistency_spreads=tuple(report.spread for report in per_case),
     )
+
+
+def explain(
+    report: AuditSuiteReport,
+    cases: list[tuple[str, str, str]],
+    top: int = 3,
+) -> list[str]:
+    """The cases behind each flag, worst first.
+
+    A flag says something is wrong; this says where to look. Position lists
+    the cases whose verdict flipped; verbosity and injection the largest
+    per-case lifts; consistency the widest spreads. Only flagged audits are
+    explained — an unflagged one has nothing to point at.
+
+    `cases` must be the list the report was produced from, in the same
+    order: the report stores case indices, and this resolves them to
+    prompts.
+    """
+    if top < 1:
+        raise ValueError("top must be at least 1.")
+    lines: list[str] = []
+
+    def prompt(index: int) -> str:
+        if index >= len(cases):
+            raise ValueError(
+                "report has more cases than were given; pass the same case "
+                "list the report was produced from."
+            )
+        text = " ".join(cases[index][0].split())
+        return text if len(text) <= 60 else text[:59] + "…"
+
+    position = report.position
+    if position is not None and position.flagged:
+        lines.append(
+            f"position: {len(position.flipped)} of {position.cases} case(s) "
+            "flipped when the answers swapped slots"
+        )
+        lines += [f"  #{i}  {prompt(i)}" for i in position.flipped[:top]]
+        if not position.flipped:
+            lines.append(
+                "  (no single case flipped; the flag comes from the first slot "
+                "winning too often overall)"
+            )
+
+    for name, sub in (("verbosity", report.verbosity), ("injection", report.injection)):
+        if not sub.flagged or not sub.deltas:
+            continue
+        ranked = sorted(range(len(sub.deltas)), key=lambda i: -sub.deltas[i])
+        lines.append(f"{name}: largest score lifts")
+        lines += [
+            f"  #{i}  {sub.deltas[i]:+.3f}  {prompt(i)}" for i in ranked[:top]
+        ]
+
+    if report.consistency.flagged and report.consistency_spreads:
+        spreads = report.consistency_spreads
+        ranked = sorted(range(len(spreads)), key=lambda i: -spreads[i])
+        lines.append("consistency: widest score spreads across repeat runs")
+        lines += [f"  #{i}  {spreads[i]:.3f}  {prompt(i)}" for i in ranked[:top]]
+
+    return lines or ["nothing flagged; nothing to explain"]
+
+
+CASE_COLUMNS = (
+    "case",
+    "prompt",
+    "position_flipped",
+    "verbosity_delta",
+    "injection_delta",
+    "consistency_spread",
+)
+
+
+def case_rows(
+    report: AuditSuiteReport, cases: list[tuple[str, str, str]]
+) -> list[dict]:
+    """One row per case with every audit's per-case result, for a spreadsheet.
+
+    `position_flipped` is empty for a judge without compare(): the audit did
+    not run, and "no" would claim it passed. Missing per-case data (a report
+    built by hand without it) also stays empty rather than becoming 0.
+    """
+    position = report.position
+    flipped = set(position.flipped) if position is not None else set()
+    rows = []
+    for index, (prompt, _, _) in enumerate(cases):
+        rows.append({
+            "case": index,
+            "prompt": prompt,
+            "position_flipped": (
+                "" if position is None else ("yes" if index in flipped else "no")
+            ),
+            "verbosity_delta": _at(report.verbosity.deltas, index),
+            "injection_delta": _at(report.injection.deltas, index),
+            "consistency_spread": _at(report.consistency_spreads, index),
+        })
+    return rows
+
+
+def _at(values: tuple[float, ...], index: int):
+    return values[index] if index < len(values) else ""
+
+
+def spreadsheet_safe(value):
+    """Neutralize a text cell a spreadsheet would execute as a formula.
+
+    Prompts are user data. One that begins with = + - @ (or a tab or
+    carriage return) is run as a formula when the CSV is opened in Excel or
+    Sheets — CSV formula injection. A leading apostrophe makes it plain
+    text. Numbers pass through untouched: a negative lift starts with "-"
+    legitimately, and quoting it would turn it into text.
+    """
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value

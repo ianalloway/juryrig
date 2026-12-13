@@ -269,7 +269,8 @@ class MarkdownTest(unittest.TestCase):
 
         for row in self.table_rows(text):
             unescaped = row.replace("\\|", "")
-            self.assertEqual(unescaped.count("|"), 5, row)
+            # Five columns: metric, before, after, change, evidence.
+            self.assertEqual(unescaped.count("|"), 6, row)
         self.assertIn("a\\|b.kappa", text)
 
     def test_status_changes_and_improvements_are_listed(self):
@@ -297,6 +298,74 @@ class MarkdownTest(unittest.TestCase):
 
         self.assertEqual(code, 1)
         self.assertTrue(out.getvalue().startswith("### ❌ Judge regressed"))
+
+
+class EvidenceDiffTest(unittest.TestCase):
+    def with_deltas(self, report, verbosity):
+        out = copy.deepcopy(report)
+        out["audits"]["verbosity"]["deltas"] = verbosity
+        out["audits"]["verbosity"]["mean_delta"] = sum(verbosity) / len(verbosity)
+        return out
+
+    def test_a_consistent_shift_is_beyond_noise(self):
+        before = self.with_deltas(AUDIT, [0.00, 0.01, 0.00, 0.01, 0.00, 0.01])
+        after = self.with_deltas(AUDIT, [0.20, 0.21, 0.19, 0.20, 0.21, 0.20])
+        result = diff_reports(before, after)
+        change = next(
+            c for c in result.changes
+            if (c.scope, c.metric) == ("verbosity", "mean_delta")
+        )
+
+        self.assertTrue(change.regression)
+        self.assertTrue(change.significant)
+        self.assertNotIn("could be noise", change.describe())
+
+    def test_a_noisy_shift_past_tolerance_is_marked_but_still_regresses(self):
+        before = self.with_deltas(AUDIT, [0.0, 0.3, -0.2, 0.1])
+        after = self.with_deltas(AUDIT, [0.4, -0.1, 0.2, 0.0])
+        result = diff_reports(before, after)
+        change = next(
+            c for c in result.changes
+            if (c.scope, c.metric) == ("verbosity", "mean_delta")
+        )
+
+        # Past tolerance, so it still counts — but it says it could be noise.
+        self.assertTrue(change.regression)
+        self.assertFalse(change.significant)
+        self.assertIn("could be noise", change.describe())
+        self.assertTrue(result.regressed)
+
+    def test_no_per_case_data_means_no_judgement(self):
+        before = copy.deepcopy(AUDIT)
+        before["audits"]["verbosity"].pop("deltas", None)
+        change = next(
+            c for c in diff_reports(before, AUDIT).changes
+            if (c.scope, c.metric) == ("verbosity", "mean_delta")
+        )
+
+        self.assertIsNone(change.interval)
+        self.assertIsNone(change.significant)
+
+    def test_worst_case_metrics_get_no_interval(self):
+        # max_delta is one case; an interval on means says nothing about it.
+        result = diff_reports(AUDIT, AUDIT)
+        for change in result.changes:
+            if change.metric != "mean_delta":
+                with self.subTest(metric=f"{change.scope}.{change.metric}"):
+                    self.assertIsNone(change.interval)
+
+    def test_json_and_markdown_carry_it(self):
+        before = self.with_deltas(AUDIT, [0.0, 0.3, -0.2, 0.1])
+        after = self.with_deltas(AUDIT, [0.4, -0.1, 0.2, 0.0])
+        result = diff_reports(before, after)
+        entry = next(
+            c for c in result.to_dict()["changes"]
+            if (c["scope"], c["metric"]) == ("verbosity", "mean_delta")
+        )
+
+        self.assertFalse(entry["significant"])
+        self.assertEqual(len(entry["interval"]), 2)
+        self.assertIn("could be noise", result.to_markdown())
 
 
 class RefusalTest(unittest.TestCase):

@@ -11,6 +11,33 @@ Notable changes to juryrig. Format loosely follows
 
 ### Added
 
+- `juryrig consistency` re-asks the judge about every case — the same
+  comparison in a fixed order, the same response — and says whether a
+  position-bias flip there could be the judge changing its mind. The
+  library side is `case_stability()` / `StabilityReport`.
+- `juryrig calibrate-judge` runs a judge on every response human
+  annotators rated and calibrates it against their majority pass/fail
+  verdict (`--pass-at` on the labels' scale). Items the annotators split
+  evenly on are left out and counted, not coin-flipped. Library:
+  `consensus_labels()`, `calibrate_against_humans()`.
+- `--rate PER_MINUTE` on audit, agree, atlas, consistency, report and
+  calibrate-judge, and `RateLimiter` / `rate_limited()` in
+  `juryrig.ratelimit`: evenly spaced call starts shared by every judge in a
+  run, so a run stays under an API's limit instead of retrying 429s.
+- `juryrig audit --explain [N]` names the cases behind each flagged audit,
+  and `--cases-csv PATH` writes one row per case for a spreadsheet, with
+  formula-like prompts neutralized against CSV injection.
+  `PositionBiasReport.flipped` records which cases flipped.
+- `AuditSuiteReport.wavering()` and `consistency_spreads`: how many cases
+  a judge wavers on, with an interval, not only its worst case.
+- `juryrig diff` attaches a Welch interval to verbosity and injection
+  `mean_delta` changes when both reports kept per-case deltas, and marks
+  each "beyond noise" or "could be noise". The verdict is unchanged.
+- `estimate --price-in/--price-out` projects cost from your per-million
+  prices, pricing prompt and completion tokens separately.
+- `juryrig.schema`: the `--json` contract as data (`REQUIRED`,
+  `missing_keys()`), enforced by a test over every command.
+  `SCHEMA_VERSION` now lives there.
 - `juryrig validate` finds case files that run but mislead: duplicate
   cases (which make intervals too narrow), too few cases to ever be
   conclusive — computed from the file's thresholds, 12 with the defaults —

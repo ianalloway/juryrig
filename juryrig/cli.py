@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import sys
 from dataclasses import asdict, fields
 from pathlib import Path
@@ -85,13 +86,11 @@ def _load_agreement_thresholds(raw: dict, path: Path) -> AgreementThresholds:
     return AgreementThresholds(**overrides)
 
 
-SCHEMA_VERSION = 1
-"""Version of the CLI's `--json` output contract.
-
-Bumped only on a breaking change: a field removed or renamed, or its type or
-meaning changed. Adding a field is not breaking, so consumers should ignore
-keys they do not know. `docs/report-schema.md` has the policy and the shapes.
-"""
+# The version of the `--json` contract lives with the contract itself, in
+# juryrig.schema, so the number and the guaranteed keys cannot drift apart.
+# Bumped only on a breaking change: a field removed or renamed, or its type
+# or meaning changed. `docs/report-schema.md` has the policy and the shapes.
+from .schema import SCHEMA_VERSION  # noqa: E402
 
 
 def _emit_json(report: str, payload: dict) -> str:
@@ -348,6 +347,16 @@ def report_to_dict(report: AuditSuiteReport) -> dict:
                 "interval": [evidence.interval.low, evidence.interval.high],
                 "conclusive": evidence.conclusive,
             }
+        if name == "consistency" and report.consistency_spreads:
+            wavering = report.wavering()
+            entry["spreads"] = list(report.consistency_spreads)
+            entry["wavering"] = {
+                "cases_over": wavering.successes,
+                "cases": wavering.trials,
+                "share": wavering.observed,
+                "confidence": wavering.interval.confidence,
+                "interval": [wavering.interval.low, wavering.interval.high],
+            }
         if name in ("verbosity", "injection"):
             lift = sub.lift_evidence()
             entry["evidence"] = {
@@ -468,6 +477,37 @@ def _parse_names(raw: str | None) -> list[str] | None:
     return names
 
 
+def _add_rate_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--rate", type=float, default=None, metavar="PER_MINUTE",
+        help="Start at most this many judge calls per minute, shared by every "
+        "judge in the run. Stays under an API's rate limit instead of "
+        "collecting 429s and retrying.",
+    )
+
+
+def _limiter(args):
+    """One RateLimiter per run, so a panel on one API key shares the budget."""
+    if getattr(args, "rate", None) is None:
+        return None
+    if getattr(args, "_rate_limiter", None) is None:
+        from .ratelimit import RateLimiter
+
+        args._rate_limiter = RateLimiter(args.rate)
+    return args._rate_limiter
+
+
+def _limit(judge, args):
+    """Rate-limit `judge` if --rate was given. Wrap metered judges, so the
+    wait for a slot is not counted as time inside the judge."""
+    limiter = _limiter(args)
+    if limiter is None:
+        return judge
+    from .ratelimit import rate_limited
+
+    return rate_limited(judge, limiter)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="juryrig",
@@ -505,6 +545,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="Emit the report as JSON."
     )
     parser.add_argument("--stream", action="store_true", help=_STREAM_HELP)
+    parser.add_argument(
+        "--cases-csv", type=Path, default=None, metavar="PATH",
+        help="Also write one row per case (flipped?, each lift, spread) to "
+        "PATH as CSV, for triage in a spreadsheet.",
+    )
+    parser.add_argument(
+        "--explain", type=int, nargs="?", const=3, default=None, metavar="N",
+        help="After the summary, list the N cases (default 3) behind each "
+        "flagged audit: flipped cases, largest lifts, widest spreads.",
+    )
+    _add_rate_argument(parser)
     return parser
 
 
@@ -601,6 +652,7 @@ def _build_multi_judge_parser(
         default="ascii",
         help=fmt_help,
     )
+    _add_rate_argument(parser)
     return parser
 
 
@@ -639,6 +691,17 @@ def build_atlas_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def write_case_csv(path: Path, report, cases) -> None:
+    """Write the per-case table, with text cells made spreadsheet-safe."""
+    from .suite import CASE_COLUMNS, case_rows, spreadsheet_safe
+
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=CASE_COLUMNS)
+        writer.writeheader()
+        for row in case_rows(report, cases):
+            writer.writerow({key: spreadsheet_safe(val) for key, val in row.items()})
+
+
 def main_audit(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
     if args.runs < 1:
@@ -647,9 +710,12 @@ def main_audit(argv: list[str]) -> int:
     if args.workers < 1:
         print("juryrig: --workers must be at least 1", file=sys.stderr)
         return 2
+    if args.explain is not None and args.explain < 1:
+        print("juryrig: --explain must be at least 1", file=sys.stderr)
+        return 2
     try:
         rubric, cases, thresholds = load_cases(args.cases)
-        judge = metered(build_judge(args.provider, args.model))
+        judge = _limit(metered(build_judge(args.provider, args.model)), args)
         report = audit_suite(
             judge,
             cases,
@@ -672,6 +738,12 @@ def main_audit(argv: list[str]) -> int:
         return 2
 
     warn_skipped(report)
+    if args.cases_csv is not None:
+        try:
+            write_case_csv(args.cases_csv, report, cases)
+        except OSError as exc:
+            print(f"juryrig: could not write {args.cases_csv}: {exc}", file=sys.stderr)
+            return 2
     usage = judge.usage()
     if args.stream:
         payload = report_to_dict(report)
@@ -690,6 +762,11 @@ def main_audit(argv: list[str]) -> int:
     else:
         print(report.summary())
         print(f"usage      {usage.summary()}")
+        if args.explain is not None:
+            from .suite import explain
+
+            print()
+            print("\n".join(explain(report, cases, args.explain)))
     return 1 if report.flagged else 0
 
 
@@ -706,7 +783,7 @@ def main_agree(argv: list[str]) -> int:
         names = _parse_names(args.names)
         rubric, cases, thresholds = load_agreement_cases(args.cases)
         judges = [
-            metered(judge)
+            _limit(metered(judge), args)
             for judge in build_agreement_judges(
                 args.provider, seeds, names, args.model
             )
@@ -772,7 +849,7 @@ def main_atlas(argv: list[str]) -> int:
         names = _parse_names(args.names)
         rubric, cases, thresholds = load_agreement_cases(args.cases)
         judges = [
-            metered(judge)
+            _limit(metered(judge), args)
             for judge in build_agreement_judges(
                 args.provider, seeds, names, args.model
             )
@@ -906,6 +983,116 @@ def format_reliability(table, fmt: str = "ascii") -> str:
         return "  ".join(c.rjust(widths[i]) for i, c in enumerate(cells))
     return "\n".join([line(header), line(["-" * w for w in widths])]
                      + [line(r) for r in rows])
+
+
+def build_calibrate_judge_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="juryrig calibrate-judge",
+        description="Run the judge on every response your annotators rated, "
+        "and measure its calibration against their majority pass/fail "
+        "verdict. Exits 1 if ECE exceeds --max-ece, 2 on bad input.",
+    )
+    parser.add_argument(
+        "labels", type=Path,
+        help="Human annotations as CSV, JSONL or JSON "
+        "(annotator, prompt, response, label).",
+    )
+    parser.add_argument(
+        "--rubric", required=True, help="The rubric the judge scores against."
+    )
+    parser.add_argument(
+        "--pass-at", type=float, required=True,
+        help="A label at or above this passes, on the labels' own scale "
+        "(e.g. 4 on a 1-5 scale).",
+    )
+    parser.add_argument(
+        "--label-scale", default="0,1", help="low,high range of the labels."
+    )
+    parser.add_argument(
+        "--provider", default="mock", choices=("mock", "anthropic", "openai"),
+        help="Judge to calibrate (default: mock).",
+    )
+    parser.add_argument("--model", help="Model id for the chosen provider.")
+    parser.add_argument("--bins", type=int, default=10, help="Calibration bins.")
+    parser.add_argument(
+        "--binning", choices=("width", "mass"), default="width",
+        help="Equal-width or equal-mass bins (default: width).",
+    )
+    parser.add_argument(
+        "--max-ece", type=float, default=0.1, help="Flag above this ECE."
+    )
+    parser.add_argument("--workers", type=int, default=1, help="Parallel calls.")
+    _add_rate_argument(parser)
+    parser.add_argument("--json", action="store_true", help="Emit JSON.")
+    return parser
+
+
+def main_calibrate_judge(argv: list[str]) -> int:
+    from .annotators import calibrate_against_humans
+
+    args = build_calibrate_judge_parser().parse_args(argv)
+    if args.workers < 1:
+        print("juryrig: --workers must be at least 1", file=sys.stderr)
+        return 2
+    if not (math.isfinite(args.max_ece) and args.max_ece >= 0):
+        print("juryrig: --max-ece must be finite and non-negative", file=sys.stderr)
+        return 2
+    try:
+        annotators = load_annotators(args.labels, _parse_scale(args.label_scale))
+        judge = _limit(metered(build_judge(args.provider, args.model)), args)
+        result = calibrate_against_humans(
+            judge, annotators, args.rubric, args.pass_at,
+            max_workers=args.workers,
+        )
+        scores, labels = list(result.scores), list(result.labels)
+        brier = brier_score(scores, labels)
+        ece = expected_calibration_error(scores, labels, args.bins, args.binning)
+        table = reliability_table(scores, labels, args.bins, args.binning)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"juryrig: {exc}", file=sys.stderr)
+        return 2
+
+    flagged = ece > args.max_ece
+    usage = judge.usage()
+    if args.json:
+        print(_emit_json("calibrate-judge", {
+            "judge": judge.name,
+            "annotators": result.annotators,
+            "items": result.used,
+            "split_items": len(result.split),
+            "pass_at": args.pass_at,
+            "bins": args.bins,
+            "binning": args.binning,
+            "brier_score": brier,
+            "expected_calibration_error": ece,
+            "max_ece": args.max_ece,
+            "flagged": flagged,
+            "reliability": [
+                {"lower": b.lower, "upper": b.upper, "count": b.count,
+                 "mean_score": b.mean_score, "accuracy": b.accuracy,
+                 "gap": b.mean_score - b.accuracy}
+                for b in table
+            ],
+            "usage": usage_to_dict(usage),
+        }))
+    else:
+        print(
+            f"judge: {judge.name}  against {result.annotators} annotator(s)  "
+            f"items: {result.used}  pass at: {args.pass_at:g}"
+        )
+        if result.split:
+            print(
+                f"left out {len(result.split)} item(s) the annotators split "
+                "evenly on; there is no majority label to calibrate against"
+            )
+        print(f"brier_score                {brier:.4f}")
+        print(f"expected_calibration_error {ece:.4f}  (max {args.max_ece:.4f})")
+        print()
+        print(format_reliability(table))
+        print()
+        print(f"usage   {usage.summary()}")
+        print("FLAGGED: judge is miscalibrated" if flagged else "PASSED")
+    return 1 if flagged else 0
 
 
 def build_calibrate_parser() -> argparse.ArgumentParser:
@@ -1092,6 +1279,61 @@ def load_rubric_variants(
     return rubrics, cases, _load_thresholds(raw, path)
 
 
+def build_consistency_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="juryrig consistency",
+        description="Re-ask the judge about each case: the same comparison in "
+        "a fixed order (does the verdict hold?) and the same response (does "
+        "the score hold?). Run it when a position-bias flag needs explaining: "
+        "a judge that changes its mind produces the same flips as one biased "
+        "by order. Exits 1 if any case is unstable, 2 on bad input.",
+    )
+    parser.add_argument("cases", type=Path, help="JSON or JSONL case file.")
+    parser.add_argument(
+        "--provider", default="mock", choices=("mock", "anthropic", "openai"),
+        help="Judge to check (default: mock).",
+    )
+    parser.add_argument("--model", help="Model id for the chosen provider.")
+    parser.add_argument(
+        "--runs", type=int, default=5,
+        help="Repeats per case (default: 5, minimum 2).",
+    )
+    parser.add_argument(
+        "--workers", type=int, default=1, help="Parallel judge calls."
+    )
+    parser.add_argument("--json", action="store_true", help="Emit JSON.")
+    _add_rate_argument(parser)
+    return parser
+
+
+def main_consistency(argv: list[str]) -> int:
+    from .stability import case_stability
+
+    args = build_consistency_parser().parse_args(argv)
+    if args.workers < 1:
+        print("juryrig: --workers must be at least 1", file=sys.stderr)
+        return 2
+    try:
+        rubric, cases, thresholds = load_cases(args.cases)
+        judge = _limit(metered(build_judge(args.provider, args.model)), args)
+        report = case_stability(
+            judge, cases, rubric,
+            runs=args.runs, thresholds=thresholds, max_workers=args.workers,
+        )
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"juryrig: {exc}", file=sys.stderr)
+        return 2
+    usage = judge.usage()
+    if args.json:
+        payload = report.to_dict()
+        payload["usage"] = usage_to_dict(usage)
+        print(_emit_json("consistency", payload))
+    else:
+        print(report.summary())
+        print(f"usage   {usage.summary()}")
+    return 1 if report.flagged else 0
+
+
 def build_rubric_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="juryrig rubric",
@@ -1214,6 +1456,7 @@ def build_report_parser() -> argparse.ArgumentParser:
         help="How many most-disputed items the atlas section lists (default: 5).",
     )
     _add_label_arguments(parser)
+    _add_rate_argument(parser)
     return parser
 
 
@@ -1230,7 +1473,7 @@ def _atlas_section(args, rubric, cases, audited, judges_out: list) -> Section:
         seeds = _parse_seeds(args.panel_seeds)
         names = _parse_names(args.panel_names)
         judges = [
-            metered(judge)
+            _limit(metered(judge), args)
             for judge in build_agreement_judges(
                 args.provider, seeds, names, args.model
             )
@@ -1297,7 +1540,7 @@ def main_report(argv: list[str]) -> int:
             loaded = json.loads(args.cases.read_text())
             if isinstance(loaded, dict):
                 raw = loaded
-        judge = metered(build_judge(args.provider, args.model))
+        judge = _limit(metered(build_judge(args.provider, args.model)), args)
         page = OnePager(judge=judge.name)
 
         suite = audit_suite(
@@ -1415,6 +1658,15 @@ def build_estimate_parser() -> argparse.ArgumentParser:
         help="Model a judge without compare(), so the position audit is skipped.",
     )
     parser.add_argument(
+        "--price-in", type=float, default=None, metavar="PER_MILLION",
+        help="Your price per million prompt tokens, to project cost. Needs "
+        "--price-out and --from. juryrig ships no price list.",
+    )
+    parser.add_argument(
+        "--price-out", type=float, default=None, metavar="PER_MILLION",
+        help="Your price per million completion tokens.",
+    )
+    parser.add_argument(
         "--from", dest="source", type=Path, default=None,
         help="An earlier --json report of this judge; its measured seconds and "
         "tokens per call project this run's.",
@@ -1424,11 +1676,25 @@ def build_estimate_parser() -> argparse.ArgumentParser:
 
 
 def main_estimate(argv: list[str]) -> int:
-    from .estimate import Estimate, count_calls, rates_from_report
+    from .estimate import (
+        Estimate,
+        count_calls,
+        rates_from_report,
+        token_split_from_report,
+    )
 
     args = build_estimate_parser().parse_args(argv)
     if args.runs < 1:
         print("juryrig: --runs must be at least 1", file=sys.stderr)
+        return 2
+    prices = (args.price_in, args.price_out)
+    if (prices[0] is None) != (prices[1] is None):
+        # One priced side would understate the bill, the direction a cost
+        # estimate must never err in.
+        print("juryrig: give both --price-in and --price-out", file=sys.stderr)
+        return 2
+    if any(p is not None and not (math.isfinite(p) and p >= 0) for p in prices):
+        print("juryrig: prices must be finite and non-negative", file=sys.stderr)
         return 2
     try:
         raw, cases = _read_case_file(args.cases)
@@ -1446,10 +1712,11 @@ def main_estimate(argv: list[str]) -> int:
             pairwise=not args.score_only,
         )
         seconds_per_call = tokens_per_call = None
+        split = None
         if args.source is not None:
-            seconds_per_call, tokens_per_call = rates_from_report(
-                _read_report(args.source)
-            )
+            previous = _read_report(args.source)
+            seconds_per_call, tokens_per_call = rates_from_report(previous)
+            split = token_split_from_report(previous)
     except (OSError, ValueError) as exc:
         print(f"juryrig: {exc}", file=sys.stderr)
         return 2
@@ -1461,6 +1728,10 @@ def main_estimate(argv: list[str]) -> int:
         seconds_per_call=seconds_per_call,
         tokens_per_call=tokens_per_call,
         source=str(args.source) if args.source else None,
+        prompt_tokens_per_call=None if split is None else split[0],
+        completion_tokens_per_call=None if split is None else split[1],
+        price_in=args.price_in,
+        price_out=args.price_out,
     )
     if args.json:
         print(_emit_json("estimate", {
@@ -1471,6 +1742,9 @@ def main_estimate(argv: list[str]) -> int:
             "compare_calls": estimate.compare_calls,
             "seconds": estimate.seconds,
             "tokens": estimate.tokens,
+            "cost": estimate.cost,
+            "price_in": estimate.price_in,
+            "price_out": estimate.price_out,
             "rates_from": estimate.source,
         }))
     else:
@@ -1613,6 +1887,10 @@ def main(argv: list[str] | None = None) -> int:
         return main_validate(argv[1:])
     if argv and argv[0] == "estimate":
         return main_estimate(argv[1:])
+    if argv and argv[0] == "consistency":
+        return main_consistency(argv[1:])
+    if argv and argv[0] == "calibrate-judge":
+        return main_calibrate_judge(argv[1:])
     if argv and argv[0] == "agree":
         return main_agree(argv[1:])
     if argv and argv[0] == "atlas":

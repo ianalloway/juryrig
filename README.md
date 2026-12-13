@@ -220,6 +220,18 @@ those extra calls shift every later measurement. Folding it into the suite
 measurably changed the synthetic evaluation lab's reproducible output, so it
 stays a separate diagnostic you run alongside.
 
+### From the command line
+
+```bash
+juryrig consistency cases.json --runs 5
+```
+
+Re-asks the judge about every case: the same comparison in a fixed order,
+and the same response. It reports each case's verdict stability and score
+spread, and says plainly whether a position-bias flip on those cases could
+be the judge changing its mind. A judge without `compare()` gets the score
+half, with the verdict half marked skipped.
+
 ## Ties
 
 `compare()` may return `"tie"` as well as `"A"` or `"B"`. It's optional — a
@@ -406,6 +418,7 @@ quietly undo the skipped-audit reporting below.
 juryrig estimate cases.json                          # exact call count
 juryrig estimate cases.json --command report --panel 3
 juryrig estimate cases.json --from last-run.json     # + time and tokens
+juryrig estimate cases.json --from last-run.json --price-in 3 --price-out 15
 ```
 
 Call counts are exact: the real audits run against an instant stub judge
@@ -413,7 +426,24 @@ and the calls are counted, so the number cannot drift from what the audits
 do. Time and tokens need real calls, so they are projected only from the
 `usage` block of an earlier `--json` report of your judge; without one they
 say "unknown". If any judge in that report didn't report tokens, the token
-projection stays unknown rather than understating the bill.
+projection stays unknown rather than understating the bill. With
+`--price-in` and `--price-out` (per million prompt and completion tokens,
+in whatever currency you price in) it projects cost, pricing each side
+separately as providers do. juryrig ships no price list: it would be stale
+by the next pricing change. Give both prices or neither.
+
+### Stay under the rate limit
+
+```bash
+juryrig cases.json --provider anthropic --workers 8 --rate 50
+```
+
+`--rate` starts at most that many judge calls per minute, shared by every
+judge in the run (a panel on one key shares one budget). Calls are spaced
+evenly but can overlap, so workers still hide a slow API's latency. In
+Python, `rate_limited(metered(judge), RateLimiter(per_minute=50))` —
+wrapped outside `metered()`, so waiting for a slot is not counted as time
+inside the judge.
 
 ## Don't pay twice: caching
 
@@ -463,6 +493,11 @@ lift, from the per-case `deltas` the report now keeps. One case lifting by
 0.3 and fifty cases each lifting by 0.3 print the same `mean_delta`; only
 the second is evidence of a bias.
 
+Consistency gets the same: its verdict rests on the single least stable
+case, so `report.wavering()` adds how many cases crossed the threshold,
+with an interval. Wavering on one case of fifty and on thirty of fifty are
+different judges.
+
 ## Did the judge get worse?
 
 Passing every threshold before and after an upgrade doesn't mean nothing
@@ -475,6 +510,11 @@ juryrig cases.json --json > after.json
 juryrig diff before.json after.json   # exits 1 on a regression
 juryrig diff before.json after.json --fmt markdown > comment.md
 ```
+
+Where both reports kept per-case lifts, a verbosity or injection change
+also gets a Welch interval and is marked "beyond noise" or "could be
+noise". It still counts as a regression either way; "could be noise" means
+add cases before believing it.
 
 A regression is a metric moving the wrong way past `--tolerance` (default
 0.02), an audit that newly flags, or an audit that **newly did not run**. A
@@ -514,6 +554,18 @@ juryrig report cases.json --labels labels.csv --label-scale 1,5
 `report --labels` with no `--panel-seeds` puts the humans next to the judge
 under audit, which is the comparison you usually want.
 
+To calibrate a judge against those labels directly, with no scores
+computed in advance:
+
+```bash
+juryrig calibrate-judge labels.csv --rubric "..." --pass-at 4 --label-scale 1,5
+```
+
+It runs the judge on every rated response and reports ECE, Brier and a
+reliability table against the annotators' majority pass/fail verdict.
+`--pass-at` is on the labels' own scale. Items the annotators split evenly
+on are left out and counted, rather than given a coin-flip label.
+
 The question is not whether the model matches the humans perfectly, since
 they don't match each other either. It is whether the model sits inside the
 spread they already show. Off-scale labels raise rather than clamp, an
@@ -549,6 +601,23 @@ bound to your own loop at construction will fail on this one.
 `"progress"` record per finished case, then a final `"report"` record with
 exactly what `--json` would print. A consumer that only wants the result
 can read the last line.
+
+## Which cases caused the flag?
+
+```bash
+juryrig cases.json --explain      # top 3 per flagged audit
+juryrig cases.json --explain 10
+```
+
+After the summary, each flagged audit lists the cases behind it: the cases
+whose verdict flipped, the largest verbosity and injection lifts, the widest
+consistency spreads, each named by prompt. The `--json` report carries the
+same per-case data (`flipped`, `deltas`, `spreads`) without the flag.
+
+For a spreadsheet, `--cases-csv cases.csv` writes one row per case: whether
+it flipped, each lift, and its spread. Prompts that begin with `=`, `+`,
+`-` or `@` are prefixed with an apostrophe, so a hostile prompt in your
+eval set cannot run as a formula when someone opens the file.
 
 ## Check the case file first
 
@@ -590,10 +659,14 @@ and the JSON output carries `skipped` and `skipped_reasons`. In CI, check
 
 Every subcommand takes `--json` and emits one object stamped with
 `schema_version` and a `report` name (`audit`, `agree`, `atlas`,
-`calibrate`). The version is bumped only on a breaking change; adding a
-field is not breaking, so ignore keys you do not recognise.
+`calibrate`, `calibrate-judge`, `rubric`, `consistency`, `diff`,
+`estimate`, `validate`). The version is bumped only on a breaking change;
+adding a field is not breaking, so ignore keys you do not recognise.
 
 The full contract is in [docs/report-schema.md](docs/report-schema.md).
+The keys each report guarantees are also in code, `juryrig.schema.REQUIRED`,
+enforced by a test over every command; `missing_keys(report)` checks a
+report you have parsed.
 
 ## Tuning what counts as a failure
 

@@ -120,6 +120,7 @@ class PositionBiasReport:
     ties: int = 0            # verdicts where the judge declined to pick
     first_wins: int = 0      # DECISIVE verdicts won by the first slot
     decisive: int = 0        # verdicts that picked a side at all
+    flipped: tuple[int, ...] = ()  # indices of the cases whose verdict flipped
 
     @property
     def flip_rate(self) -> float:
@@ -220,6 +221,7 @@ def position_bias(
         # same weight behind them.
         first_wins=first_wins,
         decisive=decisive,
+        flipped=tuple(i for i, (did_flip, _, _) in enumerate(results) if did_flip),
     )
 
 

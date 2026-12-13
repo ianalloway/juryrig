@@ -29,6 +29,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+from .evidence import welch_interval
+
 DEFAULT_TOLERANCE = 0.02
 
 # Which way is bad, per metric. +1: a rise is worse. -1: a fall is worse.
@@ -87,6 +89,22 @@ class Change:
     after: float | None
     worse_if: int       # +1 when higher is worse, -1 when lower is worse
     tolerance: float
+    interval: tuple[float, float] | None = None
+    """Welch interval for the change, where both reports kept per-case data."""
+
+    @property
+    def significant(self) -> bool | None:
+        """Whether the change is distinguishable from case-to-case noise.
+
+        None when there is no per-case data to judge by. Like every evidence
+        field in juryrig it reports beside the verdict: a move past
+        tolerance is still a regression, and "could be noise" is a reason
+        to add cases before believing it, not to ignore it.
+        """
+        if self.interval is None:
+            return None
+        low, high = self.interval
+        return not low <= 0.0 <= high
 
     @property
     def delta(self) -> float | None:
@@ -114,10 +132,17 @@ class Change:
     def describe(self) -> str:
         if self.delta is None:
             return f"{self.scope}.{self.metric}: {self.before} -> {self.after}"
-        return (
+        text = (
             f"{self.scope}.{self.metric}: {self.before:.4f} -> {self.after:.4f} "
             f"({self.delta:+.4f}, {self.direction})"
         )
+        if self.direction != "same" and self.significant is False:
+            low, high = self.interval  # type: ignore[misc]
+            text += (
+                f"; could be noise, change interval [{low:+.4f}, {high:+.4f}] "
+                "includes 0"
+            )
+        return text
 
 
 @dataclass(frozen=True)
@@ -224,6 +249,8 @@ class ReportDiff:
                     "after": c.after,
                     "delta": c.delta,
                     "direction": c.direction,
+                    "interval": None if c.interval is None else list(c.interval),
+                    "significant": c.significant,
                 }
                 for c in self.changes
             ],
@@ -240,14 +267,20 @@ def _md(text: str) -> str:
 
 
 def _md_table(changes: list[Change]) -> list[str]:
-    rows = ["| metric | before | after | change |", "| --- | ---: | ---: | ---: |"]
+    rows = [
+        "| metric | before | after | change | evidence |",
+        "| --- | ---: | ---: | ---: | --- |",
+    ]
     for change in changes:
+        evidence = {True: "beyond noise", False: "could be noise", None: ""}[
+            change.significant
+        ]
         rows.append(
             f"| {_md(change.scope)}.{_md(change.metric)} "
-            f"| {change.before:.4f} | {change.after:.4f} | {change.delta:+.4f} |"
+            f"| {change.before:.4f} | {change.after:.4f} | {change.delta:+.4f} "
+            f"| {evidence} |"
         )
     return rows
-
 
 def _number(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -292,6 +325,11 @@ def _diff_audit(before: dict, after: dict, tolerance: float):
                     after=_audit_metric(new, metric),
                     worse_if=worse_if,
                     tolerance=tolerance,
+                    interval=(
+                        _per_case_interval(old, new)
+                        if metric == "mean_delta"
+                        else None
+                    ),
                 )
             )
 
@@ -307,6 +345,22 @@ def _diff_audit(before: dict, after: dict, tolerance: float):
             f"judge changed from {before.get('judge')!r} to {after.get('judge')!r}"
         )
     return changes, statuses, warnings
+
+
+def _per_case_interval(old: dict, new: dict) -> tuple[float, float] | None:
+    """Welch interval on the per-case deltas both reports kept, if they did.
+
+    Only for mean_delta: it is a mean of the per-case values, so a
+    difference of means is the right test. max_delta and the consistency
+    spread are single worst cases, which an interval on means says nothing
+    about.
+    """
+    before, after = old.get("deltas"), new.get("deltas")
+    if not isinstance(before, list) or not isinstance(after, list):
+        return None
+    if not all(isinstance(v, (int, float)) for v in before + after):
+        return None
+    return welch_interval(before, after)
 
 
 def _case_count(report: dict) -> int | None:

@@ -46,6 +46,32 @@ class Estimate:
     seconds_per_call: float | None = None
     tokens_per_call: float | None = None
     source: str | None = None
+    prompt_tokens_per_call: float | None = None
+    completion_tokens_per_call: float | None = None
+    price_in: float | None = None   # per million prompt tokens, user-supplied
+    price_out: float | None = None  # per million completion tokens
+
+    @property
+    def cost(self) -> float | None:
+        """Projected spend at the prices given, or None when it can't be known.
+
+        Needs both prices and the prompt/completion split measured in an
+        earlier report. Providers bill the two sides at different rates, so
+        a cost from the pooled token total would be wrong in either
+        direction. The unit is whatever the prices were in; juryrig ships no
+        price list, because one would be stale by the next pricing change.
+        """
+        if None in (
+            self.price_in,
+            self.price_out,
+            self.prompt_tokens_per_call,
+            self.completion_tokens_per_call,
+        ):
+            return None
+        return self.calls * (
+            self.prompt_tokens_per_call * self.price_in  # type: ignore[operator]
+            + self.completion_tokens_per_call * self.price_out  # type: ignore[operator]
+        ) / 1_000_000
 
     @property
     def calls(self) -> int:
@@ -87,6 +113,17 @@ class Estimate:
                 f"tokens: ~{self.tokens:,.0f} at {self.tokens_per_call:,.0f}/call "
                 f"(from {self.source})"
             )
+        if self.price_in is not None or self.price_out is not None:
+            if self.cost is None:
+                lines.append(
+                    "cost:   unknown; needs --from a report whose judge counted "
+                    "prompt and completion tokens"
+                )
+            else:
+                lines.append(
+                    f"cost:   ~{self.cost:,.4f} at {self.price_in:g} in / "
+                    f"{self.price_out:g} out per million tokens"
+                )
         return "\n".join(lines)
 
 
@@ -157,3 +194,33 @@ def rates_from_report(report: dict) -> tuple[float | None, float | None]:
     else:
         tokens_per_call = sum(e["tokens"]["total_tokens"] for e in entries) / calls
     return seconds / calls, tokens_per_call
+
+
+def token_split_from_report(report: dict) -> tuple[float, float] | None:
+    """(prompt, completion) tokens per call from an earlier report.
+
+    None when any judge in it did not count tokens, for the same reason as
+    `rates_from_report`: a partial count understates the bill.
+    """
+    usage = report.get("usage")
+    if not isinstance(usage, dict) or not usage:
+        raise ValueError("that report has no usage block; produce it with --json.")
+    entries = [usage] if "calls" in usage else list(usage.values())
+    calls = sum(int(e.get("calls") or 0) for e in entries)
+    if calls == 0:
+        raise ValueError("that report recorded no calls, so it has no rate.")
+    sides = ("prompt_tokens", "completion_tokens")
+    for entry in entries:
+        tokens = entry.get("tokens")
+        # A report written by hand or by another tool may carry only a
+        # total. Without the split there is no honest cost, so it is
+        # unknown — never a crash, and never a guess at the ratio.
+        if not isinstance(tokens, dict) or not all(
+            isinstance(tokens.get(side), (int, float))
+            and not isinstance(tokens.get(side), bool)
+            for side in sides
+        ):
+            return None
+    prompt = sum(e["tokens"]["prompt_tokens"] for e in entries)
+    completion = sum(e["tokens"]["completion_tokens"] for e in entries)
+    return prompt / calls, completion / calls

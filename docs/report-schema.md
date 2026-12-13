@@ -11,13 +11,23 @@ Each object carries two identifying fields:
 | Field | Meaning |
 |---|---|
 | `schema_version` | Integer. The version of this contract. Currently `1`. |
-| `report` | Which subcommand produced it: `audit`, `agree`, `atlas`, `calibrate`, `rubric`, `diff`, `validate`, `estimate`. |
+| `report` | Which subcommand produced it: `audit`, `agree`, `atlas`, `calibrate`, `rubric`, `diff`, `validate`, `estimate`, `consistency`, `calibrate-judge`. |
 
 **`schema_version` is bumped only on a breaking change**: a field removed or
 renamed, or its type or meaning changed.
 
 **Adding a field is not a breaking change**, so consumers must ignore keys
-they do not recognise. Pin behaviour on `schema_version`, not on the exact
+they do not recognise.
+
+The guaranteed keys for every report kind are listed in code, in
+`juryrig.schema.REQUIRED`, and a test runs every command against them, so a
+removal cannot ship under the same `schema_version`. Consumers can check a
+report the same way:
+
+```python
+from juryrig.schema import missing_keys
+problems = missing_keys(report)   # [] when every guaranteed key is present
+``` Pin behaviour on `schema_version`, not on the exact
 set of keys.
 
 Only the CLI's `--json` output is covered. Python objects such as
@@ -80,7 +90,14 @@ exit code: `1` when `flagged` is true, `0` when false, `2` on bad input.
   `stdev`, the `null` of no lift (`0.0`), a Student-t `interval` at
   `confidence`, and `conclusive`. `interval` is `null` below two cases,
   where no spread can be estimated. As with position evidence,
-  `conclusive` reports beside `flagged` and never changes it. Each carries the `thresholds` it was judged against, so a
+  `conclusive` reports beside `flagged` and never changes it.
+- `audits.position.flipped` lists the indices of the cases whose verdict
+  flipped when the answers swapped slots, in case order.
+- `audits.consistency` carries `spreads` (every case's score spread, in
+  case order) and `wavering`: `cases_over` the threshold out of `cases`,
+  their `share`, and a Wilson `interval` at `confidence`. The consistency
+  verdict rests on the worst single case; `wavering` says how widespread
+  the instability is. Each carries the `thresholds` it was judged against, so a
   stored report still explains its own verdict.
 
 ## `diff`
@@ -90,7 +107,10 @@ subcommand (`audit`, `agree`, `calibrate` or `rubric`) and emits `"report": "dif
 `compared` (the kind diffed), `tolerance`, `regressed`, `regressions`,
 `improvements`, `warnings`, and the full `changes` (each with `scope`,
 `metric`, `before`, `after`, `delta` and `direction`) and `statuses`
-(newly flagged, passing, skipped or measured). It exits 1 when `regressed`
+(newly flagged, passing, skipped or measured). For `mean_delta` of the
+verbosity and injection audits, where both reports kept per-case `deltas`,
+each change also carries a Welch `interval` for the change and
+`significant`; both are `null` elsewhere. It exits 1 when `regressed`
 is true. A newly **skipped** audit counts as a regression: losing coverage
 must not read as an improvement. Reports of different kinds or schema
 versions are refused with exit 2, as are `calibrate` reports with different
@@ -103,10 +123,19 @@ versions are refused with exit 2, as are `calibrate` reports with different
 
 `estimate --json` carries `command`, `cases`, `calls`, `judge_calls`,
 `compare_calls`, and `seconds` and `tokens` — both `null` unless `--from`
-supplied an earlier report to measure rates from — plus `rates_from`.
+supplied an earlier report to measure rates from — plus `rates_from`, and
+`cost` with the `price_in`/`price_out` it used (`cost` is `null` unless both
+prices were given and that report counted prompt and completion tokens).
 
 `calibrate --json` also carries `binning` (`width` or `mass`). Reports
 written before that field existed used `width`.
+
+## `calibrate-judge`
+
+Carries `judge`, `annotators`, `items` (rated responses with a majority
+verdict), `split_items` (left out: the annotators tied), `pass_at`, `bins`,
+`binning`, `brier_score`, `expected_calibration_error`, `max_ece`,
+`flagged`, `reliability` (as in `calibrate`) and `usage`.
 
 ## Streaming (`--stream`)
 
