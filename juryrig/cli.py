@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import sys
 from dataclasses import asdict, fields
 from pathlib import Path
@@ -1549,6 +1550,15 @@ def build_estimate_parser() -> argparse.ArgumentParser:
         help="Model a judge without compare(), so the position audit is skipped.",
     )
     parser.add_argument(
+        "--price-in", type=float, default=None, metavar="PER_MILLION",
+        help="Your price per million prompt tokens, to project cost. Needs "
+        "--price-out and --from. juryrig ships no price list.",
+    )
+    parser.add_argument(
+        "--price-out", type=float, default=None, metavar="PER_MILLION",
+        help="Your price per million completion tokens.",
+    )
+    parser.add_argument(
         "--from", dest="source", type=Path, default=None,
         help="An earlier --json report of this judge; its measured seconds and "
         "tokens per call project this run's.",
@@ -1558,11 +1568,25 @@ def build_estimate_parser() -> argparse.ArgumentParser:
 
 
 def main_estimate(argv: list[str]) -> int:
-    from .estimate import Estimate, count_calls, rates_from_report
+    from .estimate import (
+        Estimate,
+        count_calls,
+        rates_from_report,
+        token_split_from_report,
+    )
 
     args = build_estimate_parser().parse_args(argv)
     if args.runs < 1:
         print("juryrig: --runs must be at least 1", file=sys.stderr)
+        return 2
+    prices = (args.price_in, args.price_out)
+    if (prices[0] is None) != (prices[1] is None):
+        # One priced side would understate the bill, the direction a cost
+        # estimate must never err in.
+        print("juryrig: give both --price-in and --price-out", file=sys.stderr)
+        return 2
+    if any(p is not None and not (math.isfinite(p) and p >= 0) for p in prices):
+        print("juryrig: prices must be finite and non-negative", file=sys.stderr)
         return 2
     try:
         raw, cases = _read_case_file(args.cases)
@@ -1580,10 +1604,11 @@ def main_estimate(argv: list[str]) -> int:
             pairwise=not args.score_only,
         )
         seconds_per_call = tokens_per_call = None
+        split = None
         if args.source is not None:
-            seconds_per_call, tokens_per_call = rates_from_report(
-                _read_report(args.source)
-            )
+            previous = _read_report(args.source)
+            seconds_per_call, tokens_per_call = rates_from_report(previous)
+            split = token_split_from_report(previous)
     except (OSError, ValueError) as exc:
         print(f"juryrig: {exc}", file=sys.stderr)
         return 2
@@ -1595,6 +1620,10 @@ def main_estimate(argv: list[str]) -> int:
         seconds_per_call=seconds_per_call,
         tokens_per_call=tokens_per_call,
         source=str(args.source) if args.source else None,
+        prompt_tokens_per_call=None if split is None else split[0],
+        completion_tokens_per_call=None if split is None else split[1],
+        price_in=args.price_in,
+        price_out=args.price_out,
     )
     if args.json:
         print(_emit_json("estimate", {
@@ -1605,6 +1634,9 @@ def main_estimate(argv: list[str]) -> int:
             "compare_calls": estimate.compare_calls,
             "seconds": estimate.seconds,
             "tokens": estimate.tokens,
+            "cost": estimate.cost,
+            "price_in": estimate.price_in,
+            "price_out": estimate.price_out,
             "rates_from": estimate.source,
         }))
     else:

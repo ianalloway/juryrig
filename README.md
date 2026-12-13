@@ -418,6 +418,7 @@ quietly undo the skipped-audit reporting below.
 juryrig estimate cases.json                          # exact call count
 juryrig estimate cases.json --command report --panel 3
 juryrig estimate cases.json --from last-run.json     # + time and tokens
+juryrig estimate cases.json --from last-run.json --price-in 3 --price-out 15
 ```
 
 Call counts are exact: the real audits run against an instant stub judge
@@ -425,7 +426,11 @@ and the calls are counted, so the number cannot drift from what the audits
 do. Time and tokens need real calls, so they are projected only from the
 `usage` block of an earlier `--json` report of your judge; without one they
 say "unknown". If any judge in that report didn't report tokens, the token
-projection stays unknown rather than understating the bill.
+projection stays unknown rather than understating the bill. With
+`--price-in` and `--price-out` (per million prompt and completion tokens,
+in whatever currency you price in) it projects cost, pricing each side
+separately as providers do. juryrig ships no price list: it would be stale
+by the next pricing change. Give both prices or neither.
 
 ### Stay under the rate limit
 

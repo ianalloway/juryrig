@@ -113,7 +113,9 @@ versions are refused with exit 2, as are `calibrate` reports with different
 
 `estimate --json` carries `command`, `cases`, `calls`, `judge_calls`,
 `compare_calls`, and `seconds` and `tokens` — both `null` unless `--from`
-supplied an earlier report to measure rates from — plus `rates_from`.
+supplied an earlier report to measure rates from — plus `rates_from`, and
+`cost` with the `price_in`/`price_out` it used (`cost` is `null` unless both
+prices were given and that report counted prompt and completion tokens).
 
 `calibrate --json` also carries `binning` (`width` or `mass`). Reports
 written before that field existed used `width`.
