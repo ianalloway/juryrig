@@ -1,6 +1,6 @@
 # juryrig roadmap
 
-_Last updated 2026-11-30 (second round)._ This is a plan, not a promise. Items move when evidence says they should._
+_Last updated 2026-12-13. This is a plan, not a promise. Items move when evidence says they should._
 
 ## Where things stand
 
@@ -77,14 +77,31 @@ or unhelpful answer rather than a missing feature:
   scoring the judge, so there is no single "worse" to gate on — diff the
   `agree` report from the same panel instead.
 
+### Third round
+
+- ~~An evidence interval for self-consistency~~ **done** as
+  `AuditSuiteReport.wavering()`: the share of cases past the threshold,
+  with an interval, beside the worst case the verdict rests on.
+- ~~`estimate --price`~~ **done** as `--price-in` / `--price-out`, pricing
+  prompt and completion tokens separately; still no shipped price list.
+- `juryrig consistency` — the CLI path for `verdict_consistency()`, to tell
+  a position flag from a judge changing its mind.
+- `--explain` and `--cases-csv` — which cases are behind a flag, on screen
+  or in a spreadsheet (formula-injection safe).
+- Evidence in `juryrig diff` — Welch intervals on per-case lifts.
+- `--rate` / `rate_limited()` — stay under an API's rate limit.
+- `juryrig calibrate-judge` — calibrate a live judge against human labels.
+- `juryrig.schema` — the `--json` contract as a registry, enforced by a test.
+
 ### Next candidates
 
-- An evidence interval for self-consistency, whose spread over five runs
-  is itself a noisy estimate.
-- `estimate --price` to turn projected tokens into money, from a per-token
-  price the user supplies (juryrig will not ship a price list that goes
-  stale).
-- A version bump and release: everything above is unreleased.
+- A version bump and release. Everything since 0.3.2 is unreleased, and the
+  README marks the APIs not yet on PyPI; this is the item with the most
+  user-visible value left, and it is the maintainer's call.
+- Rate limiting for `juryrig.aio` judges: `--rate` covers sync judges, and an
+  async judge's own concurrency cap is the only limit today.
+- `--explain` for `agree`: name the items behind a flagged pair, as the
+  atlas already ranks them.
 
 ### Explicitly out of scope
 

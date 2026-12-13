@@ -659,10 +659,14 @@ and the JSON output carries `skipped` and `skipped_reasons`. In CI, check
 
 Every subcommand takes `--json` and emits one object stamped with
 `schema_version` and a `report` name (`audit`, `agree`, `atlas`,
-`calibrate`). The version is bumped only on a breaking change; adding a
-field is not breaking, so ignore keys you do not recognise.
+`calibrate`, `calibrate-judge`, `rubric`, `consistency`, `diff`,
+`estimate`, `validate`). The version is bumped only on a breaking change;
+adding a field is not breaking, so ignore keys you do not recognise.
 
 The full contract is in [docs/report-schema.md](docs/report-schema.md).
+The keys each report guarantees are also in code, `juryrig.schema.REQUIRED`,
+enforced by a test over every command; `missing_keys(report)` checks a
+report you have parsed.
 
 ## Tuning what counts as a failure
 
