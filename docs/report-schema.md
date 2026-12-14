@@ -105,7 +105,8 @@ exit code: `1` when `flagged` is true, `0` when false, `2` on bad input.
 ## `diff`
 
 `juryrig diff BEFORE AFTER --json` compares two reports from the same
-subcommand (`audit`, `agree`, `calibrate` or `rubric`) and emits `"report": "diff"` with
+subcommand (`audit`, `agree`, `calibrate`, `calibrate-judge`, `rubric` or
+`consistency`) and emits `"report": "diff"` with
 `compared` (the kind diffed), `tolerance`, `regressed`, `regressions`,
 `improvements`, `warnings`, and the full `changes` (each with `scope`,
 `metric`, `before`, `after`, `delta` and `direction`) and `statuses`
@@ -117,6 +118,12 @@ is true. A newly **skipped** audit counts as a regression: losing coverage
 must not read as an improvement. Reports of different kinds or schema
 versions are refused with exit 2, as are `calibrate` reports with different
 `bins` — ECE depends on the binning, so the delta would measure that.
+
+A `consistency` diff has no stored metrics to compare, so it derives four
+from the report: `unstable_verdict_rate` and `unstable_score_rate` (the
+unstable share of cases), `mean_verdict_stability` (lower is worse) and
+`max_score_spread`. The verdict metrics are `null` when the judge has no
+`compare()`.
 
 ## `validate` and `estimate`
 

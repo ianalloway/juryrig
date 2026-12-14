@@ -527,11 +527,14 @@ add cases before believing it.
 A regression is a metric moving the wrong way past `--tolerance` (default
 0.02), an audit that newly flags, or an audit that **newly did not run**. A
 judge that lost `compare()` would otherwise look improved, by no longer
-being measured for position bias at all. `agree`, `calibrate` and `rubric`
-reports diff too: on falling kappa, rising ECE or Brier, and widening
-rubric spread. Reports of different kinds or schema versions are refused,
-and so are calibration reports with different `bins`, since ECE depends
-on the binning.
+being measured for position bias at all. `agree`, `calibrate`,
+`calibrate-judge`, `rubric` and `consistency` reports diff too: on falling
+kappa, rising ECE or Brier, widening rubric spread, and a rising share of
+unstable cases. Reports of different kinds or schema versions are refused,
+and so are calibration reports with different `bins` (ECE depends on the
+binning) or `calibrate-judge` reports with a different `--pass-at` (it moves
+the target). A `consistency` diff compares rates, not counts, so a bigger
+suite with the same one wobbly case is not a regression.
 
 ## Do your humans agree with your judge?
 
