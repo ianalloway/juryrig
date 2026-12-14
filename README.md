@@ -419,6 +419,8 @@ juryrig estimate cases.json                          # exact call count
 juryrig estimate cases.json --command report --panel 3
 juryrig estimate cases.json --from last-run.json     # + time and tokens
 juryrig estimate cases.json --from last-run.json --price-in 3 --price-out 15
+juryrig estimate cases.json --command consistency --runs 10
+juryrig estimate labels.csv --command calibrate-judge --pass-at 4 --label-scale 1,5
 ```
 
 Call counts are exact: the real audits run against an instant stub judge
@@ -430,7 +432,10 @@ projection stays unknown rather than understating the bill. With
 `--price-in` and `--price-out` (per million prompt and completion tokens,
 in whatever currency you price in) it projects cost, pricing each side
 separately as providers do. juryrig ships no price list: it would be stale
-by the next pricing change. Give both prices or neither.
+by the next pricing change. Give both prices or neither. For
+`calibrate-judge` the input is the annotations file and `--pass-at` is
+required: items the annotators split evenly on are not scored, and which
+ones split depends on the pass mark.
 
 ### Stay under the rate limit
 

@@ -1709,12 +1709,31 @@ def build_estimate_parser() -> argparse.ArgumentParser:
         "audits against an instant stub judge, so they are exact. Time and "
         "tokens are projected only from an earlier --json report (--from).",
     )
-    parser.add_argument("cases", type=Path, help="JSON or JSONL case file.")
     parser.add_argument(
-        "--command", choices=("audit", "agree", "atlas", "report"),
+        "cases", type=Path,
+        help="JSON or JSONL case file; for --command calibrate-judge, the "
+        "human annotations file.",
+    )
+    parser.add_argument(
+        "--command",
+        choices=("audit", "agree", "atlas", "report", "consistency",
+                 "calibrate-judge"),
         default="audit", help="Which command to estimate (default: audit).",
     )
-    parser.add_argument("--runs", type=int, default=5, help="Self-consistency repeats.")
+    parser.add_argument(
+        "--runs", type=int, default=5,
+        help="Self-consistency repeats (audit, report) or consistency runs.",
+    )
+    parser.add_argument(
+        "--pass-at", type=float, default=None,
+        help="calibrate-judge's pass mark. Required for that command: items "
+        "the annotators split evenly on are not scored, and which split "
+        "depends on it.",
+    )
+    parser.add_argument(
+        "--label-scale", default="0,1",
+        help="low,high range of the labels (calibrate-judge).",
+    )
     parser.add_argument(
         "--panel", type=int, default=None,
         help="Panel size for agree/atlas (default 2), or for report's panel "
@@ -1745,6 +1764,7 @@ def build_estimate_parser() -> argparse.ArgumentParser:
 def main_estimate(argv: list[str]) -> int:
     from .estimate import (
         Estimate,
+        count_calibration_calls,
         count_calls,
         rates_from_report,
         token_split_from_report,
@@ -1763,21 +1783,42 @@ def main_estimate(argv: list[str]) -> int:
     if any(p is not None and not (math.isfinite(p) and p >= 0) for p in prices):
         print("juryrig: prices must be finite and non-negative", file=sys.stderr)
         return 2
-    try:
-        raw, cases = _read_case_file(args.cases)
-        rubrics = raw.get("rubrics") if args.cases.suffix.lower() != ".jsonl" else None
-        panel = args.panel
-        if panel is None:
-            panel = 2 if args.command in ("agree", "atlas") else 0
-        judge_calls, compare_calls = count_calls(
-            args.command,
-            cases,
-            raw["rubric"],
-            runs=args.runs,
-            panel_size=panel,
-            rubrics=rubrics if isinstance(rubrics, list) else None,
-            pairwise=not args.score_only,
+    calibrating = args.command == "calibrate-judge"
+    if calibrating and args.pass_at is None:
+        print("juryrig: calibrate-judge needs --pass-at", file=sys.stderr)
+        return 2
+    if not calibrating and args.pass_at is not None:
+        print(
+            "juryrig: --pass-at only applies to --command calibrate-judge",
+            file=sys.stderr,
         )
+        return 2
+    try:
+        if calibrating:
+            annotators = load_annotators(args.cases, _parse_scale(args.label_scale))
+            judge_calls, compare_calls = count_calibration_calls(
+                annotators, args.pass_at
+            )
+            # The items that would be scored: the "cases" of a calibration.
+            case_count = judge_calls
+        else:
+            raw, cases = _read_case_file(args.cases)
+            rubrics = (
+                raw.get("rubrics") if args.cases.suffix.lower() != ".jsonl" else None
+            )
+            panel = args.panel
+            if panel is None:
+                panel = 2 if args.command in ("agree", "atlas") else 0
+            judge_calls, compare_calls = count_calls(
+                args.command,
+                cases,
+                raw["rubric"],
+                runs=args.runs,
+                panel_size=panel,
+                rubrics=rubrics if isinstance(rubrics, list) else None,
+                pairwise=not args.score_only,
+            )
+            case_count = len(cases)
         seconds_per_call = tokens_per_call = None
         split = None
         if args.source is not None:
@@ -1803,7 +1844,7 @@ def main_estimate(argv: list[str]) -> int:
     if args.json:
         print(_emit_json("estimate", {
             "command": estimate.command,
-            "cases": len(cases),
+            "cases": case_count,
             "calls": estimate.calls,
             "judge_calls": estimate.judge_calls,
             "compare_calls": estimate.compare_calls,

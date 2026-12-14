@@ -135,6 +135,8 @@ unstable share of cases), `mean_verdict_stability` (lower is worse) and
 supplied an earlier report to measure rates from — plus `rates_from`, and
 `cost` with the `price_in`/`price_out` it used (`cost` is `null` unless both
 prices were given and that report counted prompt and completion tokens).
+For `"command": "calibrate-judge"`, `cases` is the number of labelled items
+that would be scored.
 
 `calibrate --json` also carries `binning` (`width` or `mass`). Reports
 written before that field existed used `width`.
