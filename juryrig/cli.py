@@ -517,8 +517,15 @@ def _limit(judge, args):
     limiter = _limiter(args)
     if limiter is None:
         return judge
+    from .metering import innermost
     from .ratelimit import rate_limited
 
+    # The wrapper takes one slot per call; a provider's own retries happen
+    # beneath it, so hand the provider the limiter too, or a burst of 429
+    # retries would go out over the limit that caused them.
+    beneath = innermost(judge)
+    if hasattr(beneath, "retry_limiter") and beneath.retry_limiter is None:
+        beneath.retry_limiter = limiter
     return rate_limited(judge, limiter)
 
 

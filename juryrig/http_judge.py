@@ -80,6 +80,7 @@ class HttpJudge:
         temperature: float = 0.0,
         timeout: float = 60.0,
         retry: RetryPolicy = DEFAULT_RETRY,
+        retry_limiter=None,
     ) -> None:
         if not url or not str(url).strip():
             raise ValueError("url must be a non-empty chat-completions endpoint.")
@@ -94,6 +95,9 @@ class HttpJudge:
         self.temperature = temperature
         self.timeout = timeout
         self.retry = retry
+        # The RateLimiter this judge is wrapped in, so retries take slots
+        # too; see providers._http_json.
+        self.retry_limiter = retry_limiter
         self._tokens = TokenTally()
 
     def token_usage(self) -> TokenUsage:
@@ -136,6 +140,7 @@ class HttpJudge:
             },
             timeout=self.timeout,
             retry=self.retry,
+            limiter=self.retry_limiter,
         )
         _record_tokens(self._tokens, body, "prompt_tokens", "completion_tokens")
         try:

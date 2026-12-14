@@ -450,7 +450,10 @@ judge in the run (a panel on one key shares one budget). Calls are spaced
 evenly but can overlap, so workers still hide a slow API's latency. In
 Python, `rate_limited(metered(judge), RateLimiter(per_minute=50))` —
 wrapped outside `metered()`, so waiting for a slot is not counted as time
-inside the judge.
+inside the judge. The provider judges retry 429s and 5xxs inside a call; pass
+them the same limiter as `retry_limiter=` and each retry waits for a slot of
+its own, so a burst of retries cannot overshoot the limit that caused it.
+`--rate` wires both.
 
 ## Don't pay twice: caching
 

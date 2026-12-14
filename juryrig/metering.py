@@ -108,6 +108,27 @@ class ForwardsTokenUsage:
 _FORWARDING: dict[type, type] = {}
 
 
+def innermost(judge: object) -> object:
+    """The judge that actually answers, beneath every wrapper's `inner`.
+
+    Read with `object.__getattribute__` so a wrapper's `__getattr__`
+    forwarding cannot answer for it, and bounded so a wrapper that names
+    itself, or a cycle, cannot loop forever.
+    """
+    seen: set[int] = set()
+    current = judge
+    while id(current) not in seen and len(seen) < 32:
+        seen.add(id(current))
+        try:
+            beneath = object.__getattribute__(current, "inner")
+        except AttributeError:
+            break
+        if beneath is None or beneath is current:
+            break
+        current = beneath
+    return current
+
+
 def with_token_forwarding(cls: type, judge: object) -> type:
     """`cls`, plus `token_usage()` if and only if `judge` has one."""
     if not callable(getattr(judge, "token_usage", None)):

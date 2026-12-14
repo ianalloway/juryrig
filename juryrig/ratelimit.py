@@ -23,6 +23,15 @@ is the point.
 Wrap *outside* `metered()`: then the wait for a slot is not counted as
 time inside the judge, and `juryrig estimate`'s per-call rates stay the
 API's own.
+
+A provider judge retries 429s and 5xxs inside its own call, beneath the
+wrapper, so those retries would not wait for slots. Give it the same
+limiter as `retry_limiter=` and each retry takes one too:
+
+    limit = RateLimiter(per_minute=60)
+    judge = rate_limited(metered(OpenAIJudge(retry_limiter=limit)), limit)
+
+`--rate` on the command line does both.
 """
 from __future__ import annotations
 

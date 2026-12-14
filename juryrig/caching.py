@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .judge import Judge, Judgment, PairwiseJudge, Verdict
-from .metering import with_token_forwarding
+from .metering import innermost, with_token_forwarding
 
 
 @dataclass(frozen=True)
@@ -131,17 +131,7 @@ def judge_identity(judge: object) -> list:
     on "a" would serve one model's answers after switching to another.
     """
     names = [getattr(judge, "name", None)]
-    seen: set[int] = set()
-    current = judge
-    while id(current) not in seen and len(seen) < 32:
-        seen.add(id(current))
-        try:
-            beneath = object.__getattribute__(current, "inner")
-        except AttributeError:
-            break
-        if beneath is None or beneath is current:
-            break
-        current = beneath
+    current = innermost(judge)
     return [
         *names,
         type(current).__qualname__,

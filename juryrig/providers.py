@@ -137,8 +137,16 @@ def _http_json(
     timeout: float = 60.0,
     retry: RetryPolicy = DEFAULT_RETRY,
     sleep=time.sleep,
+    limiter=None,
 ) -> dict:
-    """POST JSON and return the decoded reply, retrying transient failures."""
+    """POST JSON and return the decoded reply, retrying transient failures.
+
+    `limiter` (anything with `acquire()`, normally a `RateLimiter`) gives
+    every *retry* its own slot. The first attempt's slot is taken by the
+    `rate_limited()` wrapper around the judge; without this, the retries
+    behind a burst of 429s would go out unmetered, exceeding the very limit
+    that caused them.
+    """
     request = urllib.request.Request(
         url,
         data=json.dumps(payload).encode(),
@@ -147,6 +155,8 @@ def _http_json(
     )
     for attempt in range(1, retry.attempts + 1):
         last = attempt == retry.attempts
+        if attempt > 1 and limiter is not None:
+            limiter.acquire()
         try:
             with _urlopen(request, timeout=timeout) as raw:
                 return json.loads(raw.read().decode())
@@ -235,10 +245,14 @@ class AnthropicJudge:
         model: str = "claude-haiku-4-5",
         name: str | None = None,
         retry: RetryPolicy = DEFAULT_RETRY,
+        retry_limiter=None,
     ) -> None:
         self.model = model
         self.name = name or f"anthropic:{model}"
         self.retry = retry
+        # Give it the RateLimiter the judge is wrapped in, so retries take
+        # slots too; see _http_json.
+        self.retry_limiter = retry_limiter
         self._tokens = TokenTally()
 
     def token_usage(self) -> TokenUsage:
@@ -262,6 +276,7 @@ class AnthropicJudge:
                 }],
             },
             retry=self.retry,
+            limiter=self.retry_limiter,
         )
         _record_tokens(self._tokens, body, "input_tokens", "output_tokens")
         return _parse_judgment(_first_text_block(body["content"]))
@@ -283,6 +298,7 @@ class AnthropicJudge:
                 }],
             },
             retry=self.retry,
+            limiter=self.retry_limiter,
         )
         _record_tokens(self._tokens, body, "input_tokens", "output_tokens")
         return _parse_verdict(_first_text_block(body["content"]))
@@ -300,10 +316,14 @@ class OpenAIJudge:
         model: str = "gpt-4o-mini",
         name: str | None = None,
         retry: RetryPolicy = DEFAULT_RETRY,
+        retry_limiter=None,
     ) -> None:
         self.model = model
         self.name = name or f"openai:{model}"
         self.retry = retry
+        # Give it the RateLimiter the judge is wrapped in, so retries take
+        # slots too; see _http_json.
+        self.retry_limiter = retry_limiter
         self._tokens = TokenTally()
 
     def token_usage(self) -> TokenUsage:
@@ -329,6 +349,7 @@ class OpenAIJudge:
                 ],
             },
             retry=self.retry,
+            limiter=self.retry_limiter,
         )
         _record_tokens(self._tokens, body, "prompt_tokens", "completion_tokens")
         return _parse_judgment(body["choices"][0]["message"]["content"])
@@ -352,6 +373,7 @@ class OpenAIJudge:
                 ],
             },
             retry=self.retry,
+            limiter=self.retry_limiter,
         )
         _record_tokens(self._tokens, body, "prompt_tokens", "completion_tokens")
         return _parse_verdict(body["choices"][0]["message"]["content"])
