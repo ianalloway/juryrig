@@ -366,7 +366,9 @@ file has a `"rubrics"` list, calibration when it has `"scores"` and
 `"labels"`, and panel agreement with the disagreement atlas when given
 `--panel-seeds` (one judge cannot disagree with itself). Anything it could
 not run is listed under **Omitted** with the reason — an omitted audit is
-not a passing one, the same principle as `skipped_reasons`.
+not a passing one, the same principle as `skipped_reasons`. When the suite
+flags, its section ends with **where to look**: the cases behind each flag,
+as `--explain` prints them for `audit` (`--top` sets how many).
 
 The HTML carries its own styles and makes no third-party requests, so it
 opens offline. Case-file content is escaped, so a report you share cannot

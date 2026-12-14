@@ -31,7 +31,7 @@ from .calibration import (
 from .judge import Judge, MockJudge
 from .metering import metered
 from .onepager import OnePager, Section
-from .suite import AuditSuiteReport, audit_suite
+from .suite import AuditSuiteReport, audit_suite, explain
 
 
 def _load_thresholds(raw: dict, path: Path) -> Thresholds:
@@ -820,8 +820,6 @@ def main_audit(argv: list[str]) -> int:
         if cache is not None:
             print(f"{cache.summary()}  ({args.cache})")
         if args.explain is not None:
-            from .suite import explain
-
             print()
             print("\n".join(explain(report, cases, args.explain)))
     return 1 if report.flagged else 0
@@ -1519,7 +1517,8 @@ def build_report_parser() -> argparse.ArgumentParser:
         "--top",
         type=int,
         default=5,
-        help="How many most-disputed items the atlas section lists (default: 5).",
+        help="How many items the atlas section and each flagged audit's "
+        "'where to look' list name (default: 5).",
     )
     _add_label_arguments(parser)
     _add_rate_argument(parser)
@@ -1614,10 +1613,15 @@ def main_report(argv: list[str]) -> int:
             judge, cases, rubric, runs=args.runs,
             thresholds=thresholds, max_workers=args.workers,
         )
+        suite_lines = suite.summary().splitlines()
+        if suite.flagged:
+            # A flag on a shared page sends the reader looking for the cases
+            # behind it; naming them saves re-running with --explain.
+            suite_lines += ["", "where to look:", *explain(suite, cases, args.top)]
         page.sections.append(Section(
             title="Bias and consistency suite",
             flagged=suite.flagged,
-            lines=suite.summary().splitlines(),
+            lines=suite_lines,
         ))
         page.omitted.update(
             {f"{name} audit": why for name, why in suite.skipped_reasons.items()}
