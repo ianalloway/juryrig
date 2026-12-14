@@ -709,6 +709,11 @@ def build_agree_parser() -> argparse.ArgumentParser:
         json_help="Emit the matrix report as JSON.",
         fmt_help="Matrix table format when not using --json (default: ascii).",
     )
+    parser.add_argument(
+        "--explain", type=int, nargs="?", const=3, default=None, metavar="N",
+        help="After the matrix, list the N items (default 3) behind each "
+        "flagged pair, and behind a flagged panel.",
+    )
     return parser
 
 
@@ -830,6 +835,9 @@ def main_agree(argv: list[str]) -> int:
     if args.epsilon < 0:
         print("juryrig: --epsilon must be non-negative", file=sys.stderr)
         return 2
+    if args.explain is not None and args.explain < 1:
+        print("juryrig: --explain must be at least 1", file=sys.stderr)
+        return 2
     try:
         seeds = _parse_seeds(args.seeds)
         names = _parse_names(args.names)
@@ -882,6 +890,11 @@ def main_agree(argv: list[str]) -> int:
             print(report.matrix(metric="within_eps", fmt="markdown"))
         print()
         print(format_usage_table(usage))
+        if args.explain is not None:
+            from .agreement import explain_disagreement
+
+            print()
+            print("\n".join(explain_disagreement(report, cases, args.explain)))
     return 1 if report.flagged else 0
 
 

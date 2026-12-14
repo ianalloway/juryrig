@@ -620,7 +620,9 @@ juryrig cases.json --explain 10
 After the summary, each flagged audit lists the cases behind it: the cases
 whose verdict flipped, the largest verbosity and injection lifts, the widest
 consistency spreads, each named by prompt. The `--json` report carries the
-same per-case data (`flipped`, `deltas`, `spreads`) without the flag.
+same per-case data (`flipped`, `deltas`, `spreads`) without the flag. `juryrig agree --explain`
+does the same for a panel: the items each flagged pair disagrees on most,
+and, if the panel itself is flagged, the items with the widest spread.
 
 For a spreadsheet, `--cases-csv cases.csv` writes one row per case: whether
 it flipped, each lift, and its spread. Prompts that begin with `=`, `+`,
