@@ -283,7 +283,14 @@ def build_judge(provider: str, model: str | None) -> Judge:
 
 
 class _NamedJudge:
-    """Thin rename wrapper so one underlying judge can appear N times."""
+    """Thin rename wrapper so one underlying judge can appear N times.
+
+    Deliberately does not forward `token_usage()`. Every name wraps the same
+    judge and so the same cumulative counter: forwarding would have each of
+    the N panel members report the whole panel's tokens, an N-fold
+    overcount, and with parallel workers there is no way to split a shared
+    counter per name. "Unknown" is the honest answer here.
+    """
 
     def __init__(self, name: str, inner: Judge) -> None:
         self.name = name

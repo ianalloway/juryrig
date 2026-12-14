@@ -31,6 +31,7 @@ import threading
 from dataclasses import dataclass
 
 from .judge import Judge, Judgment, PairwiseJudge, Verdict
+from .metering import with_token_forwarding
 
 
 @dataclass(frozen=True)
@@ -166,6 +167,8 @@ def cached(judge: Judge) -> CachedJudge:
     score-only judge look pairwise and have the suite report a position
     result it never measured.
     """
-    if isinstance(judge, PairwiseJudge):
-        return CachedPairwiseJudge(judge)
-    return CachedJudge(judge)
+    base = CachedPairwiseJudge if isinstance(judge, PairwiseJudge) else CachedJudge
+    # Token counts pass through, so `metered(cached(judge))` still reports
+    # what the provider billed. A cache hit never reaches the judge, so it
+    # adds no tokens — the saving shows up in the bill, as it should.
+    return with_token_forwarding(base, judge)(judge)

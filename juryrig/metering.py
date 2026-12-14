@@ -88,6 +88,36 @@ class TokenCounting(Protocol):
         ...
 
 
+class ForwardsTokenUsage:
+    """Mixin: an explicit `token_usage()` that reads the wrapped `_judge`'s.
+
+    Wrappers must define it explicitly rather than forward it through
+    `__getattr__`: from Python 3.12, `isinstance()` against a
+    runtime-checkable protocol looks attributes up with
+    `inspect.getattr_static`, which skips `__getattr__`, so a forwarded
+    method is invisible to `TokenCounting` and `metered()` reports tokens
+    as unknown. Only mix it in when the wrapped judge counts tokens — see
+    `with_token_forwarding()` — so a wrapper never claims a capability its
+    judge lacks.
+    """
+
+    def token_usage(self) -> TokenUsage:
+        return self._judge.token_usage()  # type: ignore[attr-defined]
+
+
+_FORWARDING: dict[type, type] = {}
+
+
+def with_token_forwarding(cls: type, judge: object) -> type:
+    """`cls`, plus `token_usage()` if and only if `judge` has one."""
+    if not callable(getattr(judge, "token_usage", None)):
+        return cls
+    if cls not in _FORWARDING:
+        _FORWARDING[cls] = type(f"TokenCounting{cls.__name__}",
+                                (ForwardsTokenUsage, cls), {})
+    return _FORWARDING[cls]
+
+
 class TokenTally:
     """Lock-guarded cumulative token counter, for judges to embed."""
 
