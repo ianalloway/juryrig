@@ -296,6 +296,13 @@ class _NamedJudge:
         self.name = name
         self._inner = inner
 
+    @property
+    def inner(self) -> Judge:
+        # Lets a persistent cache key on the judge behind the name, so
+        # switching --model under the same --names misses instead of
+        # serving the old model's answers.
+        return self._inner
+
     def judge(self, *, prompt: str, response: str, rubric: str):
         return self._inner.judge(prompt=prompt, response=response, rubric=rubric)
 
@@ -515,6 +522,35 @@ def _limit(judge, args):
     return rate_limited(judge, limiter)
 
 
+def _add_cache_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--cache", type=Path, default=None, metavar="PATH",
+        help="Reuse judge answers stored in PATH (JSONL) by earlier runs, and "
+        "store new ones there, so a re-run pays only for what changed. Keys "
+        "include the judge's name and juryrig's version; the file holds "
+        "hashes and answers, never prompts or responses. The consistency "
+        "audit always makes fresh calls.",
+    )
+
+
+def _wrap(judge, args):
+    """Meter, rate-limit and cache `judge`, in the one order that is right.
+
+    Innermost metering counts only calls that reach the judge, so usage is
+    real spend. The rate limiter sits above it, so a slot is waited for
+    only by a call that will actually be made. The cache is outermost: a
+    hit returns at once, spends no slot and no call. usage() reads through
+    the wrappers above it.
+    """
+    wrapped = _limit(metered(judge), args)
+    path = getattr(args, "cache", None)
+    if path is None:
+        return wrapped
+    from .caching import cached
+
+    return cached(wrapped, path)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="juryrig",
@@ -563,6 +599,7 @@ def build_parser() -> argparse.ArgumentParser:
         "flagged audit: flipped cases, largest lifts, widest spreads.",
     )
     _add_rate_argument(parser)
+    _add_cache_argument(parser)
     return parser
 
 
@@ -660,6 +697,7 @@ def _build_multi_judge_parser(
         help=fmt_help,
     )
     _add_rate_argument(parser)
+    _add_cache_argument(parser)
     return parser
 
 
@@ -722,7 +760,7 @@ def main_audit(argv: list[str]) -> int:
         return 2
     try:
         rubric, cases, thresholds = load_cases(args.cases)
-        judge = _limit(metered(build_judge(args.provider, args.model)), args)
+        judge = _wrap(build_judge(args.provider, args.model), args)
         report = audit_suite(
             judge,
             cases,
@@ -745,6 +783,7 @@ def main_audit(argv: list[str]) -> int:
         return 2
 
     warn_skipped(report)
+    cache = judge.cache_stats() if args.cache is not None else None
     if args.cases_csv is not None:
         try:
             write_case_csv(args.cases_csv, report, cases)
@@ -765,10 +804,16 @@ def main_audit(argv: list[str]) -> int:
     elif args.json:
         payload = report_to_dict(report)
         payload["usage"] = usage_to_dict(usage)
+        if cache is not None:
+            payload["cache"] = {
+                "path": str(args.cache), "hits": cache.hits, "misses": cache.misses,
+            }
         print(_emit_json("audit", payload))
     else:
         print(report.summary())
         print(f"usage      {usage.summary()}")
+        if cache is not None:
+            print(f"{cache.summary()}  ({args.cache})")
         if args.explain is not None:
             from .suite import explain
 
@@ -790,7 +835,7 @@ def main_agree(argv: list[str]) -> int:
         names = _parse_names(args.names)
         rubric, cases, thresholds = load_agreement_cases(args.cases)
         judges = [
-            _limit(metered(judge), args)
+            _wrap(judge, args)
             for judge in build_agreement_judges(
                 args.provider, seeds, names, args.model
             )
@@ -856,7 +901,7 @@ def main_atlas(argv: list[str]) -> int:
         names = _parse_names(args.names)
         rubric, cases, thresholds = load_agreement_cases(args.cases)
         judges = [
-            _limit(metered(judge), args)
+            _wrap(judge, args)
             for judge in build_agreement_judges(
                 args.provider, seeds, names, args.model
             )
@@ -1031,6 +1076,7 @@ def build_calibrate_judge_parser() -> argparse.ArgumentParser:
     parser.add_argument("--workers", type=int, default=1, help="Parallel calls.")
     _add_rate_argument(parser)
     parser.add_argument("--json", action="store_true", help="Emit JSON.")
+    _add_cache_argument(parser)
     return parser
 
 
@@ -1046,7 +1092,7 @@ def main_calibrate_judge(argv: list[str]) -> int:
         return 2
     try:
         annotators = load_annotators(args.labels, _parse_scale(args.label_scale))
-        judge = _limit(metered(build_judge(args.provider, args.model)), args)
+        judge = _wrap(build_judge(args.provider, args.model), args)
         result = calibrate_against_humans(
             judge, annotators, args.rubric, args.pass_at,
             max_workers=args.workers,
@@ -1322,7 +1368,7 @@ def main_consistency(argv: list[str]) -> int:
         return 2
     try:
         rubric, cases, thresholds = load_cases(args.cases)
-        judge = _limit(metered(build_judge(args.provider, args.model)), args)
+        judge = _wrap(build_judge(args.provider, args.model), args)
         report = case_stability(
             judge, cases, rubric,
             runs=args.runs, thresholds=thresholds, max_workers=args.workers,
@@ -1464,6 +1510,7 @@ def build_report_parser() -> argparse.ArgumentParser:
     )
     _add_label_arguments(parser)
     _add_rate_argument(parser)
+    _add_cache_argument(parser)
     return parser
 
 
@@ -1480,7 +1527,7 @@ def _atlas_section(args, rubric, cases, audited, judges_out: list) -> Section:
         seeds = _parse_seeds(args.panel_seeds)
         names = _parse_names(args.panel_names)
         judges = [
-            _limit(metered(judge), args)
+            _wrap(judge, args)
             for judge in build_agreement_judges(
                 args.provider, seeds, names, args.model
             )
@@ -1547,7 +1594,7 @@ def main_report(argv: list[str]) -> int:
             loaded = json.loads(args.cases.read_text())
             if isinstance(loaded, dict):
                 raw = loaded
-        judge = _limit(metered(build_judge(args.provider, args.model)), args)
+        judge = _wrap(build_judge(args.provider, args.model), args)
         page = OnePager(judge=judge.name)
 
         suite = audit_suite(

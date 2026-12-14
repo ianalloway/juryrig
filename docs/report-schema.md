@@ -91,6 +91,8 @@ exit code: `1` when `flagged` is true, `0` when false, `2` on bad input.
   `confidence`, and `conclusive`. `interval` is `null` below two cases,
   where no spread can be estimated. As with position evidence,
   `conclusive` reports beside `flagged` and never changes it.
+- With `--cache`, `audit` also carries `cache`: the `path` and its `hits`
+  and `misses`. `usage` then counts only calls that reached the judge.
 - `audits.position.flipped` lists the indices of the cases whose verdict
   flipped when the answers swapped slots, in case order.
 - `audits.consistency` carries `spreads` (every case's score spread, in

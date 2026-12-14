@@ -469,6 +469,14 @@ in `usage()`. Everything else comes from the cache. The key includes the
 rubric (so rubric sensitivity still works) and each A/B ordering separately
 (so position bias still works).
 
+To keep answers between runs, give it a file: `cached(judge, "cache.jsonl")`,
+or `--cache cache.jsonl` on `audit`, `agree`, `atlas`, `report` and
+`calibrate-judge`. A re-run in CI then pays only for what changed. The key
+covers the judge that actually answers (class, name, model, endpoint) and
+juryrig's version, so a model switch or an upgrade misses rather than
+serving stale scores. The file holds hashes and answers, never prompts or
+responses, and a line damaged by a crash is skipped, not fatal.
+
 ## Is that flag real, or two coin flips?
 
 A one-case position audit makes two comparisons. A perfectly fair judge
