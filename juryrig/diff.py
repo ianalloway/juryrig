@@ -72,7 +72,63 @@ _FLAT: dict[str, tuple[str, _Metrics, tuple[str, ...], tuple[str, ...]]] = {
         (),
         ("cases", "variants", "rubrics"),
     ),
+    "calibrate-judge": (
+        "calibration",
+        (("expected_calibration_error", _WORSE_IF_HIGHER),
+         ("brier_score", _WORSE_IF_HIGHER)),
+        # As for calibrate, plus the pass mark: it decides which human
+        # ratings count as "pass", so moving it changes the target the judge
+        # is calibrated against.
+        ("bins", "binning", "pass_at"),
+        ("judge", "annotators", "items", "split_items"),
+    ),
+    "consistency": (
+        "consistency",
+        (("unstable_verdict_rate", _WORSE_IF_HIGHER),
+         ("unstable_score_rate", _WORSE_IF_HIGHER),
+         ("mean_verdict_stability", _WORSE_IF_LOWER),
+         ("max_score_spread", _WORSE_IF_HIGHER)),
+        (),
+        # More runs find more instability in the same judge, so a delta
+        # across run counts is partly the measurement.
+        # "prompts", not "cases": the case entries hold the results, which
+        # differ whenever anything changed.
+        ("runs", "pairwise", "thresholds", "prompts"),
+    ),
 }
+
+
+def _consistency_metrics(report: dict) -> dict:
+    """Rates rather than counts, so a diff across suites of different sizes
+    is not a regression just because the second suite is bigger."""
+    cases = report.get("cases")
+    if not isinstance(cases, list) or not cases:
+        return {}
+    n = len(cases)
+    stabilities = [
+        _number(c["verdict"].get("stability"))
+        for c in cases
+        if isinstance(c, dict) and isinstance(c.get("verdict"), dict)
+    ]
+    stabilities = [s for s in stabilities if s is not None]
+    raw_spreads = (
+        _number(c.get("score_spread")) for c in cases if isinstance(c, dict)
+    )
+    spreads = [s for s in raw_spreads if s is not None]
+    derived: dict[str, object] = {
+        "unstable_verdict_rate": len(report.get("unstable_verdicts") or ()) / n
+        if report.get("pairwise") else None,
+        "unstable_score_rate": len(report.get("unstable_scores") or ()) / n,
+        "mean_verdict_stability": sum(stabilities) / len(stabilities)
+        if stabilities else None,
+        "max_score_spread": max(spreads) if spreads else None,
+        "prompts": [c.get("prompt") for c in cases if isinstance(c, dict)],
+    }
+    return derived
+
+
+# Metrics a flat report does not store directly, computed from what it does.
+_DERIVED = {"consistency": _consistency_metrics}
 
 _DEFAULTS = {"binning": "width"}
 
@@ -420,6 +476,10 @@ def _diff_agree(before: dict, after: dict, tolerance: float):
 
 def _diff_flat(kind: str, before: dict, after: dict, tolerance: float):
     scope, metrics, must_match, should_match = _FLAT[kind]
+    derive = _DERIVED.get(kind)
+    if derive is not None:
+        before = {**before, **derive(before)}
+        after = {**after, **derive(after)}
     for key in must_match:
         # A report from before a field existed used the only behaviour there
         # was; without the default, every older calibrate report would be

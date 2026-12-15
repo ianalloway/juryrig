@@ -40,6 +40,7 @@ import threading
 from typing import Any, Awaitable, Callable, Protocol, TypeVar, runtime_checkable
 
 from .judge import Judgment, Verdict
+from .metering import with_token_forwarding
 
 _T = TypeVar("_T")
 
@@ -165,13 +166,6 @@ class AsyncPairwiseJudgeAdapter(AsyncJudgeAdapter):
         )
 
 
-class _TokenForwarding:
-    """Forward `token_usage()` so `metered()` can count an async judge's tokens."""
-
-    def token_usage(self):  # type: ignore[no-untyped-def]
-        return self._judge.token_usage()  # type: ignore[attr-defined]
-
-
 def from_async(judge: AsyncJudge, *, concurrency: int = 8) -> AsyncJudgeAdapter:
     """Adapt an async judge so every juryrig audit can run against it.
 
@@ -193,9 +187,7 @@ def from_async(judge: AsyncJudge, *, concurrency: int = 8) -> AsyncJudgeAdapter:
         if isinstance(judge, AsyncPairwiseJudge)
         else AsyncJudgeAdapter
     )
-    if callable(getattr(judge, "token_usage", None)):
-        base = type(f"Token{base.__name__}", (_TokenForwarding, base), {})
-    return base(judge, concurrency=concurrency)
+    return with_token_forwarding(base, judge)(judge, concurrency=concurrency)
 
 
 async def run_in_thread(fn: Callable[..., _T], /, *args: Any, **kwargs: Any) -> _T:

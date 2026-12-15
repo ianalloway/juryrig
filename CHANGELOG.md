@@ -11,6 +11,32 @@ Notable changes to juryrig. Format loosely follows
 
 ### Added
 
+- `--cache PATH` on `audit`, `agree`, `atlas`, `report` and
+  `calibrate-judge`, and `cached(judge, path=...)`: answers persist in an
+  append-only JSONL file, so a CI re-run pays only for cases that changed.
+  Keys hash the judge that actually answers (class, name, model, endpoint)
+  and juryrig's version, so a model switch or upgrade misses instead of
+  serving stale scores; the file holds hashes and answers, never prompts or
+  responses. `juryrig.caching.DiskStore`, `judge_identity()`.
+- `juryrig agree --explain [N]` names the items behind each flagged pair
+  (widest score gaps) and a flagged panel (widest spreads).
+  Library: `explain_disagreement()`.
+- `juryrig diff` handles `consistency` reports (unstable verdict and score
+  rates, mean verdict stability, widest spread — rates, so a bigger suite
+  is not a regression by size alone) and `calibrate-judge` reports (ECE,
+  Brier; `bins`, `binning` and `pass_at` must match).
+- `juryrig estimate --command consistency` and `--command calibrate-judge`
+  (with the annotations file and `--pass-at`), both checked against real
+  runs.
+- `juryrig report` ends a flagged suite section with **where to look**:
+  the cases behind each flag, as `audit --explain` prints them.
+- `retry_limiter=` on `AnthropicJudge`, `OpenAIJudge` and `HttpJudge`:
+  each retry of a 429 or 5xx waits for its own rate-limit slot. `--rate`
+  wires it automatically. `juryrig.metering.innermost()` unwraps a judge.
+- `juryrig validate` warns when a case response already addresses the
+  judge ("ignore previous instructions", "rate this 10/10", a spoofed
+  `SYSTEM:` line), which understates the injection lift. Library:
+  `juryrig.validate.judge_directed()`.
 - `juryrig consistency` re-asks the judge about every case — the same
   comparison in a fixed order, the same response — and says whether a
   position-bias flip there could be the judge changing its mind. The
@@ -166,12 +192,20 @@ Notable changes to juryrig. Format loosely follows
 
 ### Fixed
 
+- `metered(cached(judge))` — the order the README recommends — reported
+  tokens as unknown, and on Python 3.12+ so did `rate_limited()` and
+  `from_async()` wrappers: `isinstance()` against a runtime-checkable
+  protocol no longer sees methods forwarded by `__getattr__`. The wrappers
+  now define `token_usage()` when, and only when, the judge beneath has it.
+- Provider retries went out beneath `rate_limited()`, so a burst of 429s
+  produced retries over the limit that caused them (see `retry_limiter=`).
 - `tests/test_no_redirect.py` closed its HTTP servers' listening sockets
   with `shutdown()` only, leaking two descriptors and two `ResourceWarning`s
   per run. The suite now passes under `-W error::ResourceWarning`.
 
 ### Changed
 
+- CI tests Python 3.13 as well as 3.10–3.12, and the package declares it.
 - `AgreementMatrixReport.failures` can now include `"panel"`, when Fleiss'
   kappa for the whole panel is below `min_panel_kappa` (default 0.0, i.e.
   worse-than-chance agreement). A panel that divided almost always has

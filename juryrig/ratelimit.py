@@ -23,6 +23,15 @@ is the point.
 Wrap *outside* `metered()`: then the wait for a slot is not counted as
 time inside the judge, and `juryrig estimate`'s per-call rates stay the
 API's own.
+
+A provider judge retries 429s and 5xxs inside its own call, beneath the
+wrapper, so those retries would not wait for slots. Give it the same
+limiter as `retry_limiter=` and each retry takes one too:
+
+    limit = RateLimiter(per_minute=60)
+    judge = rate_limited(metered(OpenAIJudge(retry_limiter=limit)), limit)
+
+`--rate` on the command line does both.
 """
 from __future__ import annotations
 
@@ -31,6 +40,7 @@ import threading
 import time
 
 from .judge import Judge, Judgment, PairwiseJudge, Verdict
+from .metering import with_token_forwarding
 
 
 class RateLimiter:
@@ -113,20 +123,6 @@ class RateLimitedPairwiseJudge(RateLimitedJudge):
         return self._judge.compare(prompt=prompt, a=a, b=b, rubric=rubric)
 
 
-class _TokenForwarding:
-    """An explicit `token_usage()`, for wrapping a judge that counts tokens.
-
-    `__getattr__` forwarding is not enough here. From Python 3.12,
-    `isinstance()` against a runtime-checkable protocol looks attributes up
-    with `inspect.getattr_static`, which deliberately skips `__getattr__` —
-    so a forwarded `token_usage` is invisible to `TokenCounting`, and
-    `metered()` around this wrapper would report tokens as unknown.
-    """
-
-    def token_usage(self):  # type: ignore[no-untyped-def]
-        return self._judge.token_usage()  # type: ignore[attr-defined]
-
-
 def rate_limited(judge: Judge, limiter: RateLimiter) -> RateLimitedJudge:
     """Wrap `judge` so every call waits for a slot from `limiter`.
 
@@ -141,12 +137,5 @@ def rate_limited(judge: Judge, limiter: RateLimiter) -> RateLimitedJudge:
         if isinstance(judge, PairwiseJudge)
         else RateLimitedJudge
     )
-    if callable(getattr(judge, "token_usage", None)):
-        base = _COUNTING[base]
-    return base(judge, limiter)
+    return with_token_forwarding(base, judge)(judge, limiter)
 
-
-_COUNTING: dict[type, type] = {
-    cls: type(f"TokenCounting{cls.__name__}", (_TokenForwarding, cls), {})
-    for cls in (RateLimitedJudge, RateLimitedPairwiseJudge)
-}

@@ -15,12 +15,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .agreement import agreement_matrix
+from .annotators import calibrate_against_humans
 from .audits import rubric_sensitivity
 from .judge import Judgment
 from .metering import metered
+from .stability import case_stability
 from .suite import audit_suite
 
-COMMANDS = ("audit", "agree", "atlas", "report")
+COMMANDS = ("audit", "agree", "atlas", "report", "consistency", "calibrate-judge")
 
 
 class _StubJudge:
@@ -140,6 +142,9 @@ def count_calls(
     """(judge_calls, compare_calls) the command would make, measured."""
     if command not in COMMANDS:
         raise ValueError(f"command must be one of {', '.join(COMMANDS)}.")
+    if command == "calibrate-judge":
+        # Its input is a file of human labels, not cases.
+        raise ValueError("use count_calibration_calls for calibrate-judge.")
     stub_class = _StubPairwiseJudge if pairwise else _StubJudge
     judge_calls = compare_calls = 0
 
@@ -160,6 +165,10 @@ def count_calls(
         return judge_calls, compare_calls
 
     judge = metered(stub_class())
+    if command == "consistency":
+        case_stability(judge, cases, rubric, runs=runs)
+        tally(judge)
+        return judge_calls, compare_calls
     audit_suite(judge, cases, rubric, runs=runs)
     if command == "report":
         if rubrics and len(rubrics) >= 2:
@@ -171,6 +180,18 @@ def count_calls(
                 tally(member)
     tally(judge)
     return judge_calls, compare_calls
+
+
+def count_calibration_calls(annotators, pass_at: float) -> tuple[int, int]:
+    """(judge_calls, compare_calls) `calibrate-judge` would make, measured.
+
+    One score per item with a majority verdict; items the annotators split
+    evenly on are left out, so the count depends on the pass mark.
+    """
+    judge = metered(_StubJudge())
+    calibrate_against_humans(judge, annotators, "", pass_at)
+    usage = judge.usage()
+    return usage.judge_calls, usage.compare_calls
 
 
 def rates_from_report(report: dict) -> tuple[float | None, float | None]:

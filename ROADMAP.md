@@ -1,6 +1,6 @@
 # juryrig roadmap
 
-_Last updated 2026-12-13. This is a plan, not a promise. Items move when evidence says they should._
+_Last updated 2026-12-15. This is a plan, not a promise. Items move when evidence says they should._
 
 ## Where things stand
 
@@ -93,6 +93,19 @@ or unhelpful answer rather than a missing feature:
 - `juryrig calibrate-judge` — calibrate a live judge against human labels.
 - `juryrig.schema` — the `--json` contract as a registry, enforced by a test.
 
+### Fourth round
+
+- ~~`--explain` for `agree`~~ **done**: the widest gaps behind each flagged
+  pair, and the widest spreads behind a flagged panel.
+- `--cache PATH` — answers persist across runs, keyed on the judge that
+  actually answers and juryrig's version.
+- `diff` and `estimate` cover `consistency` and `calibrate-judge`.
+- `report` names the cases behind a flagged suite.
+- Provider retries take rate-limit slots (`retry_limiter=`).
+- `validate` warns on responses that already address the judge.
+- Token counts survive `cached()`, `rate_limited()` and `from_async()` on
+  Python 3.12+; CI runs 3.13.
+
 ### Next candidates
 
 - A version bump and release. Everything since 0.3.2 is unreleased, and the
@@ -100,8 +113,11 @@ or unhelpful answer rather than a missing feature:
   user-visible value left, and it is the maintainer's call.
 - Rate limiting for `juryrig.aio` judges: `--rate` covers sync judges, and an
   async judge's own concurrency cap is the only limit today.
-- `--explain` for `agree`: name the items behind a flagged pair, as the
-  atlas already ranks them.
+- Cache housekeeping: the `--cache` file only grows. A `juryrig cache
+  prune` that drops entries from older juryrig versions (which can never
+  hit again) would keep it small without risking a stale answer.
+- Rate limiting by tokens as well as requests: providers cap both, and
+  `--rate` only spaces requests.
 
 ### Explicitly out of scope
 

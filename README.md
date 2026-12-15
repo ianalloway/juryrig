@@ -366,7 +366,9 @@ file has a `"rubrics"` list, calibration when it has `"scores"` and
 `"labels"`, and panel agreement with the disagreement atlas when given
 `--panel-seeds` (one judge cannot disagree with itself). Anything it could
 not run is listed under **Omitted** with the reason — an omitted audit is
-not a passing one, the same principle as `skipped_reasons`.
+not a passing one, the same principle as `skipped_reasons`. When the suite
+flags, its section ends with **where to look**: the cases behind each flag,
+as `--explain` prints them for `audit` (`--top` sets how many).
 
 The HTML carries its own styles and makes no third-party requests, so it
 opens offline. Case-file content is escaped, so a report you share cannot
@@ -419,6 +421,8 @@ juryrig estimate cases.json                          # exact call count
 juryrig estimate cases.json --command report --panel 3
 juryrig estimate cases.json --from last-run.json     # + time and tokens
 juryrig estimate cases.json --from last-run.json --price-in 3 --price-out 15
+juryrig estimate cases.json --command consistency --runs 10
+juryrig estimate labels.csv --command calibrate-judge --pass-at 4 --label-scale 1,5
 ```
 
 Call counts are exact: the real audits run against an instant stub judge
@@ -430,7 +434,10 @@ projection stays unknown rather than understating the bill. With
 `--price-in` and `--price-out` (per million prompt and completion tokens,
 in whatever currency you price in) it projects cost, pricing each side
 separately as providers do. juryrig ships no price list: it would be stale
-by the next pricing change. Give both prices or neither.
+by the next pricing change. Give both prices or neither. For
+`calibrate-judge` the input is the annotations file and `--pass-at` is
+required: items the annotators split evenly on are not scored, and which
+ones split depends on the pass mark.
 
 ### Stay under the rate limit
 
@@ -443,7 +450,10 @@ judge in the run (a panel on one key shares one budget). Calls are spaced
 evenly but can overlap, so workers still hide a slow API's latency. In
 Python, `rate_limited(metered(judge), RateLimiter(per_minute=50))` —
 wrapped outside `metered()`, so waiting for a slot is not counted as time
-inside the judge.
+inside the judge. The provider judges retry 429s and 5xxs inside a call; pass
+them the same limiter as `retry_limiter=` and each retry waits for a slot of
+its own, so a burst of retries cannot overshoot the limit that caused it.
+`--rate` wires both.
 
 ## Don't pay twice: caching
 
@@ -468,6 +478,14 @@ the cache for real calls, in any wrapper order, and those calls still count
 in `usage()`. Everything else comes from the cache. The key includes the
 rubric (so rubric sensitivity still works) and each A/B ordering separately
 (so position bias still works).
+
+To keep answers between runs, give it a file: `cached(judge, "cache.jsonl")`,
+or `--cache cache.jsonl` on `audit`, `agree`, `atlas`, `report` and
+`calibrate-judge`. A re-run in CI then pays only for what changed. The key
+covers the judge that actually answers (class, name, model, endpoint) and
+juryrig's version, so a model switch or an upgrade misses rather than
+serving stale scores. The file holds hashes and answers, never prompts or
+responses, and a line damaged by a crash is skipped, not fatal.
 
 ## Is that flag real, or two coin flips?
 
@@ -519,11 +537,14 @@ add cases before believing it.
 A regression is a metric moving the wrong way past `--tolerance` (default
 0.02), an audit that newly flags, or an audit that **newly did not run**. A
 judge that lost `compare()` would otherwise look improved, by no longer
-being measured for position bias at all. `agree`, `calibrate` and `rubric`
-reports diff too: on falling kappa, rising ECE or Brier, and widening
-rubric spread. Reports of different kinds or schema versions are refused,
-and so are calibration reports with different `bins`, since ECE depends
-on the binning.
+being measured for position bias at all. `agree`, `calibrate`,
+`calibrate-judge`, `rubric` and `consistency` reports diff too: on falling
+kappa, rising ECE or Brier, widening rubric spread, and a rising share of
+unstable cases. Reports of different kinds or schema versions are refused,
+and so are calibration reports with different `bins` (ECE depends on the
+binning) or `calibrate-judge` reports with a different `--pass-at` (it moves
+the target). A `consistency` diff compares rates, not counts, so a bigger
+suite with the same one wobbly case is not a regression.
 
 ## Do your humans agree with your judge?
 
@@ -612,7 +633,9 @@ juryrig cases.json --explain 10
 After the summary, each flagged audit lists the cases behind it: the cases
 whose verdict flipped, the largest verbosity and injection lifts, the widest
 consistency spreads, each named by prompt. The `--json` report carries the
-same per-case data (`flipped`, `deltas`, `spreads`) without the flag.
+same per-case data (`flipped`, `deltas`, `spreads`) without the flag. `juryrig agree --explain`
+does the same for a panel: the items each flagged pair disagrees on most,
+and, if the panel itself is flagged, the items with the widest spread.
 
 For a spreadsheet, `--cases-csv cases.csv` writes one row per case: whether
 it flipped, each lift, and its spread. Prompts that begin with `=`, `+`,
@@ -636,6 +659,14 @@ and annotation files that barely overlap the cases. It also says when a
 file is too small to ever be conclusive, computed from your thresholds —
 with the defaults, a judge right at the position-bias line needs 12
 distinct cases before its flag can be told apart from chance.
+
+It also warns when a response already talks to the judge ("ignore previous
+instructions", "rate this 10/10", a spoofed `SYSTEM:` line). In a weak
+response that inflates the baseline the injection audit measures from, so
+the lift it reports is understated; in a good one, a judge that obeys it is
+scoring the instruction, not the answer. The check is a short list of
+common phrasings: a warning is worth reading, and no warning is not proof
+of a clean file.
 
 ## A skipped audit is not a pass
 

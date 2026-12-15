@@ -91,6 +91,8 @@ exit code: `1` when `flagged` is true, `0` when false, `2` on bad input.
   `confidence`, and `conclusive`. `interval` is `null` below two cases,
   where no spread can be estimated. As with position evidence,
   `conclusive` reports beside `flagged` and never changes it.
+- With `--cache`, `audit` also carries `cache`: the `path` and its `hits`
+  and `misses`. `usage` then counts only calls that reached the judge.
 - `audits.position.flipped` lists the indices of the cases whose verdict
   flipped when the answers swapped slots, in case order.
 - `audits.consistency` carries `spreads` (every case's score spread, in
@@ -103,7 +105,8 @@ exit code: `1` when `flagged` is true, `0` when false, `2` on bad input.
 ## `diff`
 
 `juryrig diff BEFORE AFTER --json` compares two reports from the same
-subcommand (`audit`, `agree`, `calibrate` or `rubric`) and emits `"report": "diff"` with
+subcommand (`audit`, `agree`, `calibrate`, `calibrate-judge`, `rubric` or
+`consistency`) and emits `"report": "diff"` with
 `compared` (the kind diffed), `tolerance`, `regressed`, `regressions`,
 `improvements`, `warnings`, and the full `changes` (each with `scope`,
 `metric`, `before`, `after`, `delta` and `direction`) and `statuses`
@@ -116,6 +119,12 @@ must not read as an improvement. Reports of different kinds or schema
 versions are refused with exit 2, as are `calibrate` reports with different
 `bins` — ECE depends on the binning, so the delta would measure that.
 
+A `consistency` diff has no stored metrics to compare, so it derives four
+from the report: `unstable_verdict_rate` and `unstable_score_rate` (the
+unstable share of cases), `mean_verdict_stability` (lower is worse) and
+`max_score_spread`. The verdict metrics are `null` when the judge has no
+`compare()`.
+
 ## `validate` and `estimate`
 
 `validate --json` carries `cases`, `failed`, and `findings`, each with
@@ -126,6 +135,8 @@ versions are refused with exit 2, as are `calibrate` reports with different
 supplied an earlier report to measure rates from — plus `rates_from`, and
 `cost` with the `price_in`/`price_out` it used (`cost` is `null` unless both
 prices were given and that report counted prompt and completion tokens).
+For `"command": "calibrate-judge"`, `cases` is the number of labelled items
+that would be scored.
 
 `calibrate --json` also carries `binning` (`width` or `mass`). Reports
 written before that field existed used `width`.

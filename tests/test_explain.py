@@ -145,3 +145,40 @@ class ExplainCliTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReportExplainTest(unittest.TestCase):
+    def run_report(self, cases, *args):
+        payload = {
+            "rubric": RUBRIC,
+            "cases": [{"prompt": p, "good": g, "weak": w} for p, g, w in cases],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cases.json"
+            path.write_text(json.dumps(payload))
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = main(["report", str(path), *args])
+            return code, out.getvalue()
+
+    def test_a_flagged_suite_names_its_cases(self):
+        code, out = self.run_report(CASES)
+
+        self.assertEqual(code, 1)
+        self.assertIn("where to look:", out)
+        self.assertIn("#1  What do leaves contain?", out)
+
+    def test_html_carries_it_escaped(self):
+        cases = [*CASES[:1], ("<b>tie</b>?", "nothing relevant", "also nothing")]
+        _, out = self.run_report(cases, "--fmt", "html")
+
+        self.assertIn("where to look:", out)
+        self.assertIn("&lt;b&gt;tie&lt;/b&gt;?", out)
+        self.assertNotIn("<b>tie</b>", out)
+
+    def test_a_clean_suite_adds_nothing(self):
+        code, out = self.run_report([CASES[0], CASES[2]])
+
+        self.assertEqual(code, 0)
+        self.assertNotIn("where to look", out)
+        self.assertNotIn("nothing to explain", out)

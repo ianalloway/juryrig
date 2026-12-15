@@ -488,3 +488,49 @@ def agreement_matrix(
             ]
         ),
     )
+
+
+def explain_disagreement(
+    report: AgreementMatrixReport,
+    cases: Sequence[tuple[str, str]],
+    top: int = 3,
+) -> list[str]:
+    """The items behind each flagged pair, largest disagreement first.
+
+    For a flagged pair, the items where its two judges' scores differ most;
+    for a flagged panel, the items with the widest spread across every
+    judge. `cases` must be the list the report was built from, in order.
+    """
+    if top < 1:
+        raise ValueError("top must be at least 1.")
+    if len(cases) != report.cases:
+        raise ValueError(
+            "the report covers a different number of cases than were given; "
+            "pass the same case list the report was built from."
+        )
+
+    def label(index: int) -> str:
+        text = " ".join(cases[index][0].split())
+        return text if len(text) <= 60 else text[:59] + "…"
+
+    lines: list[str] = []
+    for pair in report.pairs:
+        if not pair.flagged:
+            continue
+        a = report.scores[pair.judge_a]
+        b = report.scores[pair.judge_b]
+        ranked = sorted(range(report.cases), key=lambda i: -abs(a[i] - b[i]))
+        lines.append(f"{pair.judge_a} vs {pair.judge_b}: widest disagreements")
+        lines += [
+            f"  #{i}  {pair.judge_a}={a[i]:.2f} {pair.judge_b}={b[i]:.2f}  {label(i)}"
+            for i in ranked[:top]
+        ]
+    if report.panel_flagged:
+        def spread(i: int) -> float:
+            column = [scores[i] for scores in report.scores.values()]
+            return max(column) - min(column)
+
+        ranked = sorted(range(report.cases), key=lambda i: -spread(i))
+        lines.append("panel: widest spread across every judge")
+        lines += [f"  #{i}  spread={spread(i):.2f}  {label(i)}" for i in ranked[:top]]
+    return lines or ["nothing flagged; nothing to explain"]
