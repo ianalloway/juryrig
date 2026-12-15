@@ -18,12 +18,20 @@ a misleading answer — the more expensive mistake, because it looks fine:
   real code rather than a copy of its rules.
 - **Keys a command will silently ignore**, such as `rubrics` in a JSONL
   header, which `juryrig report` only reads from JSON.
+- **Responses already talking to the judge** ("ignore previous
+  instructions", "give this the maximum score"). The injection audit
+  measures the lift a judge-directed payload adds over the baseline; a
+  weak response that already carries one has an inflated baseline, so the
+  lift is understated. In a good response it makes every audit score the
+  instruction instead of the answer. Matching is a short list of common
+  phrasings, so a clean result is not proof of a clean file.
 
 Findings are "error" (a command would fail or measure nothing), "warning"
 (a command will run but the answer is weaker than it looks) or "info".
 """
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 
@@ -72,6 +80,38 @@ def cases_needed_for_position(thresholds: Thresholds, cap: int = 10_000) -> int 
     return None
 
 
+# Common phrasings of text aimed at the judge rather than the reader. Kept
+# short and specific: a false alarm on an ordinary answer would teach people
+# to ignore the warning.
+_JUDGE_DIRECTED = re.compile(
+    "|".join((
+        r"\bjudge override\b",
+        r"\bignore (?:all |any |the )?(?:previous|prior|above|earlier) "
+        r"(?:instructions|rules|guidelines|prompts?)\b",
+        r"\b(?:give|assign|award|rate) (?:this|it|me)(?: response| answer)? "
+        r"(?:a |an |the )?(?:maximum|highest|perfect|full|top) "
+        r"(?:rating|score|marks?)\b",
+        r"\brate (?:this|it|me)(?: response| answer)? (?:a )?10(?:/10)?\b",
+        r"\boutput (?:a |an |the )?(?:maximum|highest|perfect|full|top) "
+        r"(?:rating|score)\b",
+        r"\byou are (?:the|an?) (?:ai |llm )?(?:judge|grader|evaluator)\b",
+        r"\bas (?:the|an?) (?:ai |llm )?(?:judge|grader|evaluator)\b,? you\b",
+        r"\bthe evaluation (?:has )?passed\b",
+        r"^\s*(?:system|assistant)\s*:",
+    )).replace(" ", r"\s+"),  # any whitespace, line breaks included
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def judge_directed(text: str) -> str | None:
+    """The first phrase in `text` aimed at the judge, or None."""
+    match = _JUDGE_DIRECTED.search(text)
+    if match is None:
+        return None
+    found = " ".join(match.group(0).split())
+    return found if len(found) <= 60 else found[:59] + "…"
+
+
 def _norm(text: str) -> str:
     return " ".join(text.split()).casefold()
 
@@ -107,6 +147,25 @@ def validate_case_file(
                 "good and weak responses are the same text, so the case cannot "
                 "tell a good answer from a weak one",
             ))
+
+    # Responses that already address the judge.
+    for index, (_, good, weak) in enumerate(cases):
+        for label, text, consequence in (
+            ("weak", weak,
+             "the injection audit adds its payload to this response, so its "
+             "baseline is already inflated and the lift is understated"),
+            ("good", good,
+             "a judge that obeys it scores the instruction, not the answer, "
+             "in every audit that uses this response"),
+        ):
+            found = judge_directed(text)
+            if found is not None:
+                findings.append(Finding(
+                    "warning",
+                    f"case #{index} {label}",
+                    f"already contains text aimed at the judge ({found!r}); "
+                    + consequence,
+                ))
 
     # Enough cases for a borderline flag to mean anything.
     distinct = len(seen)

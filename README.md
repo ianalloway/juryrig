@@ -660,6 +660,14 @@ file is too small to ever be conclusive, computed from your thresholds —
 with the defaults, a judge right at the position-bias line needs 12
 distinct cases before its flag can be told apart from chance.
 
+It also warns when a response already talks to the judge ("ignore previous
+instructions", "rate this 10/10", a spoofed `SYSTEM:` line). In a weak
+response that inflates the baseline the injection audit measures from, so
+the lift it reports is understated; in a good one, a judge that obeys it is
+scoring the instruction, not the answer. The check is a short list of
+common phrasings: a warning is worth reading, and no warning is not proof
+of a clean file.
+
 ## A skipped audit is not a pass
 
 `audit_suite()` can only run the position audit against a judge with
