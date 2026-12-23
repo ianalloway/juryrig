@@ -489,13 +489,25 @@ responses, and a line damaged by a crash is skipped, not fatal.
 
 ## Is that flag real, or two coin flips?
 
-A one-case position audit makes two comparisons. A perfectly fair judge
-picks the first slot both times one run in four, which reads as
-`first_slot_wins=100%`: maximal bias. The report now says when that is
-what happened:
+A one-case position audit makes two comparisons. Picking the first slot
+both times (with distinct answers) means the winning answer changed when
+the order was reversed. Both `flip_rate` and `first_slot_wins` are 100%.
+Even when the slot is chosen by two independent fair coin flips, this
+pattern occurs one run in four. Reproduce the example without API keys:
 
+```python
+from juryrig import MockJudge, audit_suite
+
+report = audit_suite(MockJudge(position_bias=1),
+                     [("Question", "correct answer", "different response")],
+                     "correct answer")
+print(report.summary())
 ```
-position    flip_rate=0% first_slot_wins=100% ties=0 flagged=True
+
+The position section of the output is:
+
+```text
+position    flip_rate=100% first_slot_wins=100% ties=0 flagged=True
             ^ consistent with chance at this sample size (2/2 = 1.000, [0.342, 1.000] at 95% includes 0.500); add cases
 ```
 
